@@ -26,6 +26,10 @@ ModelUI-Lab 利用 Minecraft 原生资源包与核心着色器，将模型几何
 - 玩家模型与装扮预览。
 - 模型旋转、缩放及视角控制。
 - 世界空间深度遮挡、光照、雾及发光描边。
+- 按模型选择 directional、ambient 或 emissive 光照策略。
+- 世界物品的显示上下文可使用独立旋转、平移和缩放覆盖。
+- 静态 Mesh 后端，以显式描述符把静止模型提交到普通光栅几何路径。
+- Native 静态后端，把可表示的轴对齐盒子折回真正的原版物品模型。
 
 ### 模型与动画
 
@@ -35,6 +39,7 @@ ModelUI-Lab 利用 Minecraft 原生资源包与核心着色器，将模型几何
 - GPU 骨骼动画与连续插值。
 - 骨骼可见性动画。
 - 动态动画状态及播放参数控制。
+- 几何动画与纹理翻页使用独立时钟、速度和周期相位。
 - 自适应动画采样与数据纹理编码。
 
 ### 渲染性能
@@ -121,6 +126,9 @@ ModelUI-Lab 会扩展 Minecraft 核心着色器。对于修改相同着色器的
 - 当前仅支持指定的 Minecraft 客户端版本。
 - 不保证与所有第三方核心着色器及光影兼容。
 - 部分高级动画特性尚未实现。
+- `mesh` 后端目前只支持静态世界物品模型，GUI 仍使用共享射线核心。
+- Native 后端只接受静止、轴对齐且无镜像的盒子，不能表示三角面、剪切、动画和翻页贴图。
+- lightmap alpha 数据旁路是默认关闭的实验构建选项，仍需 OpenGL 与 Vulkan 客户端验证。
 - 新增模型及动画资源仍需要构建并加载资源包。
 - 运行时参数受原版客户端可用数据通道限制。
 - 低端 GPU 及不同硬件环境仍需进一步测试。
@@ -145,12 +153,26 @@ ModelUI-Lab 会扩展 Minecraft 核心着色器。对于修改相同着色器的
 - 着色器接入规范
 - CraftEngine 集成
 - 验证与性能测试记录
+- [新增模型选项](MODEL_OPTIONS.md)
+- [渲染后端与 Iris 兼容层级](docs/RENDER_BACKENDS.md)
+- [后端性能与资源记录](docs/PERFORMANCE.md)
 
 ## Contributing / 参与开发
 
 欢迎提交 Issue、Pull Request、兼容性报告及性能测试结果。
 
 提交渲染问题时，请尽可能提供 Minecraft 版本、GPU 型号、渲染后端、资源包配置及可复现的模型资源。
+
+## 技术参考 / Technical References
+
+以下项目为本分支的显示上下文、光栅代理几何、载体恢复和光照旁路研究提供了重要参考：
+
+- [Godlander/objmc](https://github.com/Godlander/objmc)
+- [JagerMeistars/obj-cubed](https://github.com/JagerMeistars/obj-cubed)
+- [JNNGL/vanilla-shaders](https://github.com/JNNGL/vanilla-shaders)
+- [DartCat25/CEM-S](https://github.com/DartCat25/CEM-S)
+
+这些项目均采用 MIT 许可证。ModelUI-Lab 的实现保持独立数据格式和着色器架构。
 
 ## Contributors / 贡献者
 

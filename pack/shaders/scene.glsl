@@ -32,9 +32,23 @@ void labOpen(ivec2 origin,int bits,int kind,int clip,int mode,float speed,float 
     int count=table.x|(table.y<<8);
     labArt=ivec2((art.x|(art.y<<8))-2,art.z);
     labGlass=(info.y&2)!=0;
+    ivec3 look=labRound(labHead(31)),clockStart=labRound(labHead(47));
+    bool textureExtension=(look.y&128)!=0;
+    int textureMode=textureExtension?(look.y&127):0;
+    float textureSpeed=float(textureExtension?look.z:8)*(1./8.);
+    float textureStart=textureExtension?float(clockStart.x|(clockStart.y<<8))*(1./65535.):0.;
+    labTextureTime=labTime*textureSpeed;
     for(int i=0;i<3;i++){
         ivec3 book=labRound(labHead(26+i));
-        labPages[i]=book.x==0?0:int(labTime*1200.*float(book.z)*.25)%book.x;
+        if(book.x==0){labPages[i]=0;continue;}
+        float fps=textureExtension?float(labHeadInt(48+i))*.001:float(book.z)*.25;
+        float frame=labTime*1200.*fps*textureSpeed+textureStart*float(book.x);
+        int page;
+        if(textureMode==0)page=int(mod(max(0.,frame),float(book.x)));
+        else if(frame<0.)page=0;
+        else if(frame>=float(book.x))page=textureMode==1?0:book.x-1;
+        else page=int(frame);
+        labPages[i]=page;
     }
     float rate=float(labInt(at))/256.;
     ivec3 plan=labBytes(at+1);

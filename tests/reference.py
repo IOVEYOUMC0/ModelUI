@@ -268,6 +268,7 @@ class Tile:
         whole = lambda n: int(row[n] @ [1, 256, 65536])
         vector = lambda n: words(row[n], row[n + 1])
         size = (int(math.log2(self.width)), self.height & 255, self.height >> 8)
+        modern_texture = bool(int(row[31, 1]) & 128)
         for (y, x), magic in zip(((0, 0), (0, -1), (-1, 0), (-1, -1)), encode.MAGIC):
             assert tuple(self.pixels[y, x, :3]) == magic, "corner magic"
             assert tuple(self.pixels[y, x + (1 if x == 0 else -1), :3]) == size, "corner size"
@@ -280,8 +281,12 @@ class Tile:
             dialog=(row[16, 0] / 100, int(row[16, 1]) - 128, int(row[16, 2]) - 128),
             centre=vector(17), scale=whole(19) / 65536, card=row[20, :2] / 4, proxy=(vector(21), vector(23)),
             light=tuple(map(int, row[29])), strength=tuple(row[30] / 100),
-            books=[(int(a), int(b), c / 4, int(x | (z & 15) << 8), int(y | (z >> 4) << 8))
-                   for (a, b, c), (x, y, z) in zip(row[26:29], row[44:47])])
+            books=[(int(a), int(b),
+                    (int(row[48 + k] @ [1, 256, 65536]) / 1000 if modern_texture else c / 4),
+                    int(x | (z & 15) << 8), int(y | (z >> 4) << 8))
+                   for k, ((a, b, c), (x, y, z)) in enumerate(zip(row[26:29], row[44:47]))],
+            texture=dict(modern=modern_texture, mode=int(row[31, 1]) & 127, speed=int(row[31, 2]) / 8,
+                         start=int(row[47, 0] | row[47, 1] << 8) / 65535))
         self.prims, self.table, self.nodes, self.items, self.motions = map(whole, range(4, 9))
         self.count = int(row[9, 0] | row[9, 1] << 8)
         self.stride, self.shift = int(row[9, 2] & 15), int(row[9, 2] >> 4)
@@ -289,6 +294,27 @@ class Tile:
 
     def int(self, n):
         return self.flat[n] @ [1, 256, 65536]
+
+    def texture_pages(self, game_time):
+        """Flipbook pages selected by the modern shader clock from GameTime days."""
+        clock = self.head["texture"]
+        modern = clock["modern"]
+        mode, speed, start = (clock["mode"], clock["speed"], clock["start"]) if modern else (0, 1.0, 0.0)
+        pages = []
+        for frames, _, fps, _, _ in self.head["books"]:
+            frame = game_time * 1200 * fps * speed + start * frames
+            if not frames:
+                page = 0
+            elif mode == 0:
+                page = int(max(0, frame) % frames)
+            elif frame < 0:
+                page = 0
+            elif frame >= frames:
+                page = 0 if mode == 1 else frames - 1
+            else:
+                page = int(frame)
+            pages.append(page)
+        return pages
 
     def vec(self, n):
         n = np.asarray(n)

@@ -96,6 +96,7 @@ bool labWorld(out vec3 point,out vec3 normal,out vec4 color,out bool glow){
         hit.t=back+(hand<0.?span:.5);       // a mirrored display shows the near walls
         if(!labTrace(start,ray,near,hit))return false;
         color=labSurface(hit,normal,glow);
+        glow=glow || labLightingMode()==2;
         if(!layered || color.a>=cut){
             point=place+view*((hit.t-back)/unit);
             normal=normalize(turn*(normal/size));

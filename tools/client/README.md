@@ -1,3 +1,5 @@
+[简体中文](README.md) | [English](README_EN.md)
+
 # 原版客户端测试台
 
 `run.py` 启动**未修改**的原版 26.3 客户端（离线，隔离目录，全新平坦单人世界），`Bench.java` 在同一 JVM 里按 JSON 脚本操作、截图、测帧时间。没有 mixin、没有改字节码，不需要账号、专用服务端或 EULA。

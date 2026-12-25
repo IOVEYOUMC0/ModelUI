@@ -132,7 +132,8 @@ vec4 labModel(vec2 pt){
         bool glow;
         vec4 paint=labSurface(hit,normal,glow);
         vec3 color=paint.rgb;
-        if(!glow){
+        int lighting=labLightingMode();
+        if(!glow && lighting!=2){
             ivec3 lamp=labRound(labHead(29));
             vec3 strength=vec3(labRound(labHead(30)))*.01;
             vec3 light=up*1.15-right*.62+eye*.78;
@@ -143,7 +144,8 @@ vec4 labModel(vec2 pt){
             // Triangles are two-sided.
             if((hit.place>>16)==6 && dot(normal,ray)>0.)normal=-normal;
             float lit=max(0.,dot(normalize(light),normal)),rim=pow(clamp(1.+dot(normal,ray),0.,1.),3.);
-            color=color*(vec3(.64,.66,.71)*strength.x+vec3(.55,.53,.49)*lit*strength.y)+labAccent()*.14*rim*strength.z;
+            if(lighting==1)color*=vec3(.64,.66,.71)*strength.x;
+            else color=color*(vec3(.64,.66,.71)*strength.x+vec3(.55,.53,.49)*lit*strength.y)+labAccent()*.14*rim*strength.z;
         }
         float cover=layered?paint.a:1.;
         sum+=through*cover*min(color,vec3(1.));

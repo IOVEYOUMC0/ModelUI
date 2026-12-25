@@ -10,6 +10,7 @@ import numpy as np
 from PIL import Image
 
 import bvh
+import backends
 from inputs import need, num
 
 MAGIC = (25, 183, 157), (240, 72, 119), (118, 41, 201), (62, 219, 34)
@@ -30,6 +31,12 @@ BOX, TURNED, TRIANGLE, SHEARED = range(4)
 MODES = "loop", "once", "hold"
 WINDOWS = 1024
 LAYERS = 12             # Overlapping faces in one plane which keep their order
+BACKENDS = backends.names()
+LIGHTING = "directional", "ambient", "emissive"
+TEXTURE_MODES = "loop", "once", "hold"
+RASTER_MAGIC = 0xD3A5        # 16-bit signature, lighting and two signed 3-bit offsets
+RASTER_BASIS = 0xD3B5        # second face used only to recover the affine CPU pose
+RASTER_BLOCK_W, RASTER_BLOCK_H = 4, 6
 
 
 # Fixed point words
@@ -535,14 +542,14 @@ class Art:
         self.cache[key] = entry + ((texture, x, y),)
         return self.cache[key]
 
-    def layout(self, width):
+    def layout(self, width, pad=0):
         """Pack either every distinct region or whole used rectangles, whichever is smaller."""
         options = []
         used = [t for t in self.books if t in self.use]
         if any(self.use[t][2] - self.use[t][0] > width for t in used):
             return None
-        crops = {k: (v.shape[1], v.shape[0]) for k, v in self.patches.items()}
-        whole = {("whole", t): (b[2] - b[0], b[3] - b[1]) for t, b in self.use.items() if t not in self.books}
+        crops = {k: (v.shape[1] + 2 * pad, v.shape[0] + 2 * pad) for k, v in self.patches.items()}
+        whole = {("whole", t): (b[2] - b[0] + 2 * pad, b[3] - b[1] + 2 * pad) for t, b in self.use.items() if t not in self.books}
         for wide in (False, True) if used else (False,):
             pages = {t: self.columns(t, width, wide) for t in used}
             books = {("book", t): (c * self.frame(t)[0], -(-self.frames[t] // c) * self.frame(t)[1]) for t, c in pages.items()}
@@ -550,7 +557,7 @@ class Art:
                 packed = shelves({**sizes, **books}, width)
                 if packed:
                     options.append((packed[1], mode, packed[0], pages))
-        return min(options, key=lambda o: o[0]) if options else None
+        return (*min(options, key=lambda o: o[0]), pad) if options else None
 
     def frame(self, texture):
         """Used size of one flipbook frame."""
@@ -567,15 +574,15 @@ class Art:
 
     def place(self, layout, entry):
         """Atlas-space offset of a face entry."""
-        _, mode, where, _ = layout
+        _, mode, where, _, pad = layout
         patch, *_, (texture, x, y) = entry
         if mode == "regions" and patch[0] != "book":
-            return where[patch]
+            return where[patch][0] + pad, where[patch][1] + pad
         a, b = where["book" if patch[0] == "book" else "whole", texture]
-        return a + x - self.use[texture][0], b + y - self.use[texture][1]
+        return a + x - self.use[texture][0] + pad, b + y - self.use[texture][1] + pad
 
     def draw(self, layout, width):
-        height, mode, where, pages = layout
+        height, mode, where, pages, pad = layout
         canvas = np.zeros((height, width, 4), np.uint8)
         for key, (x, y) in where.items():
             if key[0] == "book":
@@ -583,7 +590,7 @@ class Art:
                 (w, h), columns = self.frame(key[1]), pages[key[1]]
                 tall = self.pixels[key[1]].shape[0] // self.frames[key[1]]
                 for k in range(self.frames[key[1]]):
-                    top, left = y + k // columns * h, x + k % columns * w
+                    top, left = y + pad + k // columns * h, x + pad + k % columns * w
                     canvas[top : top + h, left : left + w] = self.pixels[key[1]][k * tall + b : k * tall + d, a:c]
                 continue
             if key[0] == "whole":
@@ -591,7 +598,7 @@ class Art:
                 image = self.pixels[key[1]][b:d, a:c]
             else:
                 image = self.patches[key]
-            canvas[y : y + image.shape[0], x : x + image.shape[1]] = image
+            canvas[y + pad : y + pad + image.shape[0], x + pad : x + pad + image.shape[1]] = image
         return canvas
 
 
@@ -669,9 +676,137 @@ def primitive(kind, centre, edge):
     return SHEARED, half, np.rint(rows * half[:, None] * 32000) / 32000
 
 
+def presentation(options):
+    """Validate model-wide lighting and texture timing stored in otherwise unused header texels."""
+    lighting = options.get("lighting", "directional")
+    if lighting == "flat":
+        lighting = "directional"
+    need(lighting in LIGHTING, "lighting 应为 directional、ambient 或 emissive")
+    backend = options.get("backend", "ray")
+    need(backend in BACKENDS, "backend 应为 ray、mesh 或 native")
+    clock = options.get("texture_clock", {})
+    need(isinstance(clock, dict) and set(clock) <= {"speed", "start", "mode"},
+         "texture_clock 仅支持 speed、start 和 mode")
+    speed = num(clock.get("speed", 1))
+    need(0 <= speed <= 31.875 and abs(speed * 8 - round(speed * 8)) < 1e-7,
+         "texture_clock.speed 应为 0–31.875，且步长为 0.125")
+    start = num(clock.get("start", 0))
+    need(0 <= start <= 1, "texture_clock.start 应为 0–1 的周期相位")
+    mode = clock.get("mode", "loop")
+    need(mode in TEXTURE_MODES, "texture_clock.mode 应为 loop、once 或 hold")
+    return dict(
+        lighting=LIGHTING.index(lighting),
+        backend=backend,
+        texture_mode=TEXTURE_MODES.index(mode),
+        texture_speed=round(speed * 8),
+        texture_start=round(start * 65535),
+        lighting_name=lighting,
+        texture_mode_name=mode,
+    )
+
+
+def raster_specs(prims, tape_prims):
+    """Rest-pose triangles for the opt-in proxy-mesh backend.
+
+    A carrier quad reads one face descriptor. Its four vertices point at four compact records
+    containing a rest position, a packed-atlas coordinate and a face normal.
+    """
+    specs = []
+    for r in tape_prims:
+        source = r["source"]
+        points = prims.points(source)
+        mirrored = np.linalg.det(prims.edge[source]) < 0
+        if r["kind"] == TRIANGLE:
+            face = r["faces"][0]
+            specs.append(dict(
+                points=[points[0], points[1], points[2], points[2]],
+                uv=[(face, r["uv"][j].tolist()) for j in range(3)] + [(face, r["uv"][0].tolist())],
+                triangle=True, source=source, side=0, glow=bool(r["glow"]),
+            ))
+            continue
+        for side, face in enumerate(r["faces"]):
+            if face is None:
+                continue
+            axis, sign = side >> 1, 1 if (side & 1) == 0 else -1
+            first, second = (axis + 1) % 3, (axis + 2) % 3
+            order = [(-1, -1), (1, -1), (1, 1), (-1, 1)]
+            if sign < 0:
+                order = [order[0], order[3], order[2], order[1]]
+            vertices, samples = [], []
+            for low, high in order:
+                local = [0, 0, 0]
+                local[axis] = sign
+                local[first], local[second] = low, high
+                corner = 4 * (local[0] > 0) + 2 * (local[1] > 0) + (local[2] > 0)
+                vertices.append(points[corner])
+                normal = np.zeros(3)
+                normal[axis] = sign
+                p = np.asarray(local, float)
+                if axis == 0:
+                    st = np.array([-normal[0] * p[2], -p[1]])
+                elif axis == 1:
+                    st = np.array([p[0], normal[1] * p[2]])
+                else:
+                    st = np.array([normal[2] * p[0], -p[1]])
+                rot = int(getattr(prims.source[source].faces[side], "rotation", 0)) % 4
+                if rot == 1:
+                    st = np.array([st[1], -st[0]])
+                elif rot == 2:
+                    st = -st
+                elif rot == 3:
+                    st = np.array([-st[1], st[0]])
+                samples.append((st + 1) * .5)
+            if mirrored:
+                vertices.reverse()
+                samples.reverse()
+            specs.append(dict(points=vertices, uv=[(face, st) for st in samples],
+                              triangle=False, source=source, side=side, rotation=rot, glow=bool(r["glow"])))
+    return specs
+
+
+def native_elements(prims, specs, limit=1e-5):
+    """Fold face records back into exact axis-aligned vanilla elements, or explain why they cannot be folded."""
+    boxes = {}
+    for face in specs:
+        if face["triangle"]:
+            raise ValueError("native 后端不能表示任意三角面")
+        boxes.setdefault(face["source"], []).append(face)
+    out = []
+    for source, faces in sorted(boxes.items()):
+        if np.linalg.det(prims.edge[source]) < -1e-9:
+            raise ValueError("native 后端不能在不丢失镜像方向的情况下表示负行列式元素")
+        points = prims.points(source)
+        low, high = points.min(0), points.max(0)
+        corners = np.array([[low[0] if ((k >> 2) & 1) == 0 else high[0],
+                             low[1] if ((k >> 1) & 1) == 0 else high[1],
+                             low[2] if (k & 1) == 0 else high[2]] for k in range(8)])
+        if not np.allclose(np.abs(points - corners).max(1), 0, atol=limit):
+            raise ValueError("native 后端不能表示非轴对齐、三轴旋转或剪切几何")
+        if np.any(high - low <= limit):
+            raise ValueError("native 后端不能表示零厚度或退化元素")
+        out.append(dict(source=source, low=low, high=high,
+                        faces={face["side"]: (face["uv"][0][0], face["rotation"]) for face in faces}))
+    return out
+
+
 def encode(model, motions, options=None, display=None):
     """Return (PIL image, report). display is a callable writing header texels, see display.py."""
     options = options or {}
+    look = presentation(options)
+    if look["backend"] in ("mesh", "native"):
+        need(all(m.period == 0 for m in motions), f"{look['backend']} 后端目前只支持静态模型")
+    if look["backend"] == "native":
+        need(not any(c.emissive for c in model.cubes) and not any(t.emissive for t in getattr(model, "triangles", ())),
+             "native 后端会按原版光照渲染，不能保留发光面")
+    if look["backend"] in ("mesh", "native"):
+        world = options.get("world", {})
+        need(isinstance(world, dict) and not world.get("stretch", False),
+             f"{look['backend']} 后端暂不支持 world.stretch")
+    if look["backend"] == "native":
+        need(look["lighting_name"] == "directional", "native 后端使用原版光照，只支持 directional")
+        clock = options.get("texture_clock", {})
+        need(clock in ({}, {"speed": 1, "start": 0, "mode": "loop"}),
+             "native 后端使用原版贴图动画，不能设置 texture_clock")
     need(1 <= len(motions) <= 16, "动作数量应为 1–16")
     prims = Prims(model)
     need(len(prims.bone), "模型没有可渲染的几何")
@@ -735,6 +870,9 @@ def encode(model, motions, options=None, display=None):
 
     # Geometry per group, relative to its own origin
     art = Art(model.textures)
+    art_pad=1 if look["backend"]=="native" else 0
+    if look["backend"] == "native":
+        need(all(frames == 1 for frames in art.frames), "native 后端不能表示翻页动画贴图")
     tape_prims, sheared, instances, blas = [], [], [], []
     entries, removed = [], {"hidden_faces": 0, "transparent_faces": 0, "enclosed": 0, "duplicate": 0, "transparent": 0}
     boxes_local = []
@@ -813,6 +951,9 @@ def encode(model, motions, options=None, display=None):
     need(len(tape_prims) < 65536, f"图元数 {len(tape_prims)} 超过 65535")
     for r in tape_prims:
         stats[("box", "rotated", "triangles", "sheared")[r["kind"]]] += 1
+    specs = raster_specs(prims, tape_prims) if look["backend"] in ("mesh", "native") else []
+    mesh = specs if look["backend"] == "mesh" else []
+    native = native_elements(prims, specs) if look["backend"] == "native" else []
 
     pieces, trees = subtrees([(i, box, root) for i, (_, box, root) in enumerate(instances)], blas)
     nooks = [np.array([[box[(k >> a) & 1][a] for a in range(3)] for k in range(8)]) for _, box, _ in pieces]
@@ -917,10 +1058,14 @@ def encode(model, motions, options=None, display=None):
     for width in WIDTHS:
         if width > limit:
             break
-        layout = art.layout(width)
+        layout = art.layout(width,art_pad)
         if layout is None:
             continue
-        height = HEAD_ROWS + -(-body.size // width) + layout[0] + 1
+        raster_columns = max(1, width // RASTER_BLOCK_W)
+        raster_rows = 0 if not mesh else -(-len(mesh) // raster_columns) * RASTER_BLOCK_H
+        raster_pad = 0 if not mesh else -body.size % width
+        raster_space = 0 if not mesh else raster_pad + raster_rows * width
+        height = HEAD_ROWS + -(-(body.size + raster_space) // width) + layout[0] + 1
         if height > limit:
             continue
         # Prefer the smallest area, then the more square shape.
@@ -928,15 +1073,84 @@ def encode(model, motions, options=None, display=None):
         if choice is None or score < choice[0]:
             choice = score, width, height, layout
     if choice is None:
-        biggest = body.size + min((art.layout(w)[0] * w for w in WIDTHS if art.layout(w)), default=0)
+        biggest = body.size + min((art.layout(w,art_pad)[0] * w for w in WIDTHS if art.layout(w,art_pad)), default=0)
         raise ValueError(
             f"模型需要约 {biggest} 个 texel，超过 {limit}×{limit}。可提高 max_size，减少动作或缩短时长，"
             f"或显式设置更大的 tolerance（当前 {tolerance:g}）、更长的 window（当前 {seconds:g} 秒）")
     _, width, height, layout = choice
     art_y = height - 1 - layout[0]
 
+    # A mesh face occupies a 4x6 texel block: four descriptor cells in its top-left 2x2,
+    # followed by four 2x2 vertex records. Every block starts at a row boundary and is
+    # addressed by the UV of the carrier corner, without relying on vertex numbering.
+    raster_columns = max(1, width // RASTER_BLOCK_W)
+    mesh_body_start = body.size
+    if mesh:
+        raster_pad = -body.size % width
+        if raster_pad:
+            body.put(np.zeros((raster_pad, 3)))
+        raster_rows = -(-len(mesh) // raster_columns) * RASTER_BLOCK_H
+        at_mesh = body.put(np.zeros((raster_rows * width, 3)))
+    else:
+        at_mesh = 0
+    mesh_texels = body.size - mesh_body_start
+
     # Write primitives and faces
     data = body.array().copy()
+    half = (np.asarray(proxy[1], float) - np.asarray(proxy[0], float)) * .5
+    mesh_fit = 24.0 / float(half.max())
+    for number, face in enumerate(mesh):
+        column, band = number % raster_columns, number // raster_columns
+        base = at_mesh + band * RASTER_BLOCK_H * width + column * RASTER_BLOCK_W
+        block_x, block_y = column * RASTER_BLOCK_W, HEAD_ROWS + at_mesh // width + band * RASTER_BLOCK_H
+        record_offsets = ((0, 2), (2, 2), (0, 4), (2, 4))
+        # Descriptor cells in carrier UV order: D00, D10, D11, D01.
+        descriptor_cells = ((0, 0), (1, 0), (1, 1), (0, 1))
+        face_lighting = 3 if face["glow"] else look["lighting"]
+        for vertex, ((dx, dy), (record_dx, record_dy)) in enumerate(zip(descriptor_cells, record_offsets)):
+            delta_x, delta_y = record_dx - dx, record_dy - dy
+            need(-3 <= delta_x <= 3 and -3 <= delta_y <= 3, "mesh 描述符与记录距离超过 3 位有符号范围")
+            code = (RASTER_MAGIC << 8 | face_lighting << 6
+                    | ((delta_y + 3) << 3) | (delta_x + 3))
+            at_descriptor = base + dy * width + dx
+            data[at_descriptor] = (code & 255, code >> 8 & 255, code >> 16)
+        # The east face reuses the same 2x2 carrier UV shape as the primary south face.
+        # Its four texels carry the raw corner bits, giving the CPU-baked affine pose
+        # three independent axes without inspecting driver vertex numbering.
+        for dx, dy, corner in ((2, 0, 7), (3, 0, 6), (3, 1, 4), (2, 1, 5)):
+            code = RASTER_BASIS << 8 | corner
+            at_descriptor = base + dy * width + dx
+            data[at_descriptor] = (code & 255, code >> 8 & 255, code >> 16)
+        points = np.asarray(face["points"], float)
+        normal = np.cross(points[1] - points[0], points[2] - points[0])
+        size = float(np.linalg.norm(normal))
+        normal = normal / size if size > 1e-9 else np.array([1.0, 0.0, 0.0])
+        normal_bytes = np.clip(np.rint(normal * 127) + 128, 0, 255).astype(int)
+        for vertex in range(4):
+            value = (points[vertex] - centre) * unit
+            raw = 8.0 + value * mesh_fit
+            need(np.all(raw >= -16.01) and np.all(raw <= 32.01), "mesh 顶点超出原版模型坐标范围")
+            word = np.clip(np.rint(raw * 512) + 32768, 0, 65535).astype(int)
+            f, sample = face["uv"][vertex]
+            atlas_x, atlas_y = art.place(layout, f)
+            if face["triangle"]:
+                sample_u = atlas_x + f[1] + sample[0]
+                sample_v = atlas_y + f[2] + sample[1]
+            else:
+                sample_u = atlas_x + f[1] + (f[3] - f[1]) * sample[0]
+                sample_v = atlas_y + f[2] + (f[4] - f[2]) * sample[1]
+            u, v = int(math.floor(sample_u)), int(math.floor(sample_v))
+            need(0 <= u < width and 0 <= v < height, "mesh 贴图坐标超出数据图")
+            descriptor_x, descriptor_y = block_x + descriptor_cells[vertex][0], block_y + descriptor_cells[vertex][1]
+            du, dv = u - descriptor_x, v - descriptor_y
+            need(-1024 <= du <= 1023 and -1024 <= dv <= 1023, "mesh 贴图与描述符距离超过 11 位有符号范围")
+            u_code, v_code = du + 1024, dv + 1024
+            record_x, record_y = block_x + record_offsets[vertex][0], block_y + record_offsets[vertex][1]
+            at = (record_y - HEAD_ROWS) * width + record_x
+            data[at] = (word[0] >> 8, word[0] & 255, word[1] >> 8)
+            data[at + width] = (word[1] & 255, word[2] >> 8, word[2] & 255)
+            data[at + 1] = (u_code & 255, v_code & 255, (u_code >> 8 & 7) | (v_code >> 8 & 7) << 3)
+            data[at + width + 1] = tuple(int(x) for x in normal_bytes)
     span = max(width, layout[0], 1)
     top_shift = min(4, int(math.log2(4095 / span)))
     exact = 0
@@ -1013,6 +1227,12 @@ def encode(model, motions, options=None, display=None):
     head[4:9, :3] = texels24([at_prims, at_faces, at_nodes, at_instances, at_clips])
     head[9, :3] = count & 255, count >> 8, stride | shift << 4
     head[21:23, :3], head[23:25, :3] = vectors(proxy[0]), vectors(proxy[1])
+    head[31, :3] = look["lighting"], 0x80 | look["texture_mode"], look["texture_speed"]
+    head[47, :3] = look["texture_start"] & 255, look["texture_start"] >> 8, 0
+    for k, t in enumerate(art.books):
+        if t in art.use:
+            need(art.fps[t] <= 16777, "翻页贴图帧率超过 24 位千分之一帧率范围")
+            head[48 + k, :3] = texels24([round(art.fps[t] * 1000)])
     for k, t in enumerate(art.books):
         if t not in art.use:
             continue
@@ -1025,7 +1245,28 @@ def encode(model, motions, options=None, display=None):
         for u in (0, 1):
             for v in (0, 1):
                 pixels[v, 32 + 2 * f + u, :3] = MARK[0], MARK[1] | corner(FACES[f], u, v), 4 * f + u + 2 * v
-    space = dict(centre=centre, unit=unit, proxy=proxy, shapes=shapes)
+    raster_blocks = []
+    for number in range(len(mesh)):
+        raster_blocks.append((number % raster_columns * RASTER_BLOCK_W,
+                              HEAD_ROWS + at_mesh // width + number // raster_columns * RASTER_BLOCK_H))
+    native_model = []
+    for element in native:
+        low_raw = 8.0 + (element["low"] - centre) * unit * mesh_fit
+        high_raw = 8.0 + (element["high"] - centre) * unit * mesh_fit
+        faces = {}
+        names = "east", "west", "up", "down", "south", "north"
+        for side, (face, rotation) in element["faces"].items():
+            x, y = art.place(layout, face)
+            y += art_y
+            faces[names[side]] = {
+                "uv": [16 * (x + face[1]) / width, 16 * (y + face[2]) / height,
+                       16 * (x + face[3]) / width, 16 * (y + face[4]) / height],
+                **({"rotation": rotation * 90} if rotation else {}),
+            }
+        native_model.append({"from": low_raw.tolist(), "to": high_raw.tolist(), "shade": False, "faces": faces})
+    space = dict(centre=centre, unit=unit, proxy=proxy, shapes=shapes,
+                 raster=dict(faces=len(mesh), blocks=raster_blocks) if mesh else None,
+                 native_model=dict(elements=native_model) if native_model else None)
     style = display(head, space, warnings) if display else {}
     for clip in clips:
         if abs(clip.drift) > 1e-4:
@@ -1038,12 +1279,17 @@ def encode(model, motions, options=None, display=None):
         warnings.append(f"UV 量化误差最大 {uv_error:.3f} px")
     report = dict(
         format=model.version, tile_version=VERSION, size=[width, height],
+        backend=look["backend"], lighting=look["lighting_name"],
+        capabilities=backends.capabilities(look["backend"]), native_elements=len(native_model),
+        raster_faces=len(mesh),
+        texture_clock=dict(speed=look["texture_speed"] / 8, start=look["texture_start"] / 65535,
+                           mode=look["texture_mode_name"]),
         input_cubes=len(model.cubes), input_triangles=len(getattr(model, "triangles", ())),
         primitives=len(tape_prims), kinds={k: v for k, v in stats.items() if v}, removed=removed,
         bones=len(model.bones), tracks=len(instances), instances=count,
         animations=[dict(name=c.motion.name, seconds=c.period, mode=c.motion.mode, windows=c.windows) for c in clips],
         texels=dict(total=width * height, used=int(len(data) + layout[0] * width), art=layout[0] * width,
-                    geometry=int(stride * len(tape_prims) + face_size), index=sum(map(len, trees)),
+                    geometry=int(stride * len(tape_prims) + face_size + mesh_texels), index=sum(map(len, trees)),
                     motion=int(motion_texels), shared=int(body.saved)),
         pose=dict(samples=samples, max_error=round(float(worst), 4), tolerance=tolerance),
         index_depth=[top_depth, depth], unit=unit, display=style, warnings=list(dict.fromkeys(warnings)),

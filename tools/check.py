@@ -78,7 +78,7 @@ def check_artifacts():
     """None when the published files are valid, else why they were not checked."""
     lost = [name for name in ARTIFACTS if not (ROOT / name).is_file()]
     if lost:
-        return "根目录没有整套制品，缺少 " + "、".join(lost) + "。先运行 仅构建资源包.cmd"
+        return "根目录没有整套制品，缺少 " + "、".join(lost) + "。先运行 build-resource-pack.cmd"
     validate_artifacts(ROOT)
     return None
 

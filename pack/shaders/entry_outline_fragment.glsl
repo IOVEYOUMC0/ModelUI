@@ -48,6 +48,10 @@ void main(){
     labProjection=LAB_PROJECTION;
     labModelview=LAB_MODELVIEW;
     if(labTile.w!=0){
+        if(labTile.w==LAB_RASTER){
+            LAB_OUTPUT=vec4(LAB_MODULATOR.rgb*LAB_GLOW.rgb,LAB_MODULATOR.a);
+            return;
+        }
         vec3 labPoint,labNormal;
         vec4 labPixel;
         bool labGlow;

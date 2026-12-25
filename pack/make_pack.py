@@ -34,7 +34,7 @@ ARTIFACTS = PACK, CATALOG, REPORT, MODULE
 PROTOCOL = "1.0"
 CORE = "assets/minecraft/shaders/core/"
 INCLUDE = "assets/modelui/shaders/include/"
-INCLUDES = ("tile", "wire", "scene", "pose", "trace", "gui_vertex", "gui_fragment", "player", "world_vertex", "world_fragment",
+INCLUDES = ("tile", "wire", "scene", "pose", "trace", "raster", "telemetry", "gui_vertex", "gui_fragment", "player", "world_vertex", "world_fragment",
             *(f"entry_{carrier}_{stage}" for carrier in ("text", "item", "outline") for stage in ("vertex", "fragment")))
 MANIFEST = "assets/modelui/modelui.json"
 PACK_FORMAT = [97, 1]
@@ -69,6 +69,7 @@ OPTIONS = {
     "raw_keyframes", "visibility",
     "pitch", "yaw", "spin", "fov", "accent", "background", "opacity", "border", "pedestal", "scale", "offset", "views", "light",
     "world", "tolerance", "window", "max_size", "cull",
+    "backend", "lighting", "texture_clock",
 }
 
 
@@ -145,20 +146,95 @@ def catalog_entries(rows):
     return models
 
 
-def shader_info(folder):
+def feature_prefix(name, lightmap_telemetry=False, mesh=False):
+    prefix=""
+    if lightmap_telemetry and name=="entry_item_fragment":
+        prefix+="#define LAB_LIGHTMAP_TELEMETRY\n"
+    if mesh and name in ("entry_item_vertex", "entry_outline_vertex"):
+        prefix+="#define LAB_ENABLE_RASTER\n"
+    return prefix
+
+
+def shader_info(folder, lightmap_telemetry=False, mesh=False):
     """What the pack tells other tools about itself."""
+    source=b""
+    for name in INCLUDES:
+        text=(folder / f"{name}.glsl").read_text("utf8")
+        text=feature_prefix(name,lightmap_telemetry,mesh)+text
+        source+=text.encode()
+    extra={}
+    if lightmap_telemetry:
+        extra["lightmap_telemetry"]=True
+    if mesh:
+        extra["mesh"]=True
+    suffix=(b"lightmap-telemetry" if lightmap_telemetry else b"")+(b"mesh" if mesh else b"")
     return {"protocol": PROTOCOL, "tile_version": encode.VERSION, "client": "26.3", "pack_format": PACK_FORMAT,
-            "renderer": sha256(b"".join((folder / f"{name}.glsl").read_text("utf8").encode() for name in INCLUDES)).hexdigest()[:16]}
+            "renderer": sha256(source+suffix).hexdigest()[:16], **extra}
 
 
-def shader_sources(jar, folder):
+TELEMETRY_MARKER="    fragColor = vec4(color, 1.0);"
+TELEMETRY_FIELDS=(
+    "lightmapInfo.SkyFactor", "lightmapInfo.BlockFactor", "lightmapInfo.NightVisionFactor",
+    "lightmapInfo.DarknessScale", "lightmapInfo.BossOverlayWorldDarkeningFactor", "lightmapInfo.BrightnessFactor",
+    *(f"lightmapInfo.BlockLightTint[{axis}]" for axis in range(3)),
+    *(f"lightmapInfo.SkyLightColor[{axis}]" for axis in range(3)),
+    *(f"lightmapInfo.AmbientColor[{axis}]" for axis in range(3)),
+    *(f"lightmapInfo.NightVisionColor[{axis}]" for axis in range(3)),
+)
+
+
+def lightmap_telemetry_source(jar):
+    """Patch the vanilla 26.3 lightmap fragment without keeping a copy of its source here."""
+    with ZipFile(jar) as archive:
+        source=archive.read(CORE+"lightmap.fsh").decode("utf8").replace("\r\n","\n")
+    need(source.count(TELEMETRY_MARKER)==1, "26.3 lightmap 着色器与数据旁路补丁不匹配")
+    fields=[]
+    for index,value in enumerate(TELEMETRY_FIELDS):
+        fields.append(f"        case {index}: return {value};")
+    helper="""\nfloat labLightmapValue(int index) {
+    switch (index) {
+%s
+    }
+    return 0.0;
+}
+float labLightmapByte() {
+    int at=int(floor(gl_FragCoord.y))*16+int(floor(gl_FragCoord.x));
+    uint bits=floatBitsToUint(labLightmapValue(at/4));
+    return float((bits>>((at%%4)*8))&255u)/255.0;
+}
+""" % "\n".join(fields)
+    source=source.replace("void main() {\n    // Calculate block", helper+"\nvoid main() {\n    // Calculate block")
+    return source.replace(TELEMETRY_MARKER, "    fragColor = vec4(color, labLightmapByte());")
+
+
+def shader_sources(jar, folder, lightmap_telemetry=False, mesh=False):
     """The renderer and the three vanilla programs which carry models. Everything else stays untouched."""
     with ZipFile(jar) as archive:
         version = json.loads(archive.read("version.json"))
         need(version["id"] == "26.3" and version["pack_version"]["resource_major"] == PACK_FORMAT[0], "需要 26.3 客户端")
     includes = {f"{INCLUDE}{name}.glsl": (folder / f"{name}.glsl").read_text("utf8") for name in INCLUDES}
+    for name in INCLUDES:
+        key=f"{INCLUDE}{name}.glsl"
+        includes[key]=feature_prefix(name,lightmap_telemetry,mesh)+includes[key]
     yield from includes.items()
-    yield from composer.standalone(shader_info(folder), includes, composer.vanilla(jar)).items()
+    yield from composer.standalone(shader_info(folder,lightmap_telemetry,mesh), includes, vanilla_sources(jar,mesh)).items()
+    if lightmap_telemetry:
+        yield CORE+"lightmap.fsh",lightmap_telemetry_source(jar)
+
+
+def vanilla_sources(jar, mesh=False):
+    """Vanilla programs needed as module inputs, with subgroup extensions only for Mesh carriers."""
+    sources=composer.vanilla(jar)
+    if not mesh:
+        return sources
+    extensions=("#extension GL_KHR_shader_subgroup_basic : require\n"
+                "#extension GL_KHR_shader_subgroup_ballot : require\n")
+    for name in ("core/item.vsh","core/rendertype_outline.vsh"):
+        key=composer.VANILLA+name
+        text=sources[key].decode("utf8")
+        first,rest=text.split("\n",1)
+        sources[key]=(first+"\n"+extensions+rest).encode("utf8")
+    return sources
 
 
 def put(archive, path, data):
@@ -186,9 +262,38 @@ def png(image):
     return buffer.getvalue()
 
 
-def write_gallery(root, folder, jar, models):
+def build_native_only(root=ROOT, output=None):
+    """Write a vanilla-only resource pack with no core-shader overrides or Wardrobe fonts."""
+    output=Path(output or (root/"ModelUI-Native.zip"))
+    models=catalog_entries(make_catalog(root))
+    need(models,"native 资源包至少需要一款模型")
+    need(all(model.options.get("backend")=="native" for model in models),
+         "native-only 资源包中的每款模型都需要 backend=native")
+    output.parent.mkdir(parents=True,exist_ok=True)
+    temporary=output.with_name("."+output.name+".tmp")
+    with ZipFile(temporary,"w") as archive:
+        put(archive,"pack.mcmeta",{"pack":{
+            "description":"ModelUI-Lab Native · Minecraft 26.3",
+            "min_format":PACK_FORMAT,"max_format":PACK_FORMAT}})
+        for model in models:
+            path=root/model.options["file"]
+            image,meta,space=convert(path,model.options)
+            assets,_=world.assets(model.tag,image.size,space,model.options)
+            put(archive,f"{SPRITES}{model.tag}.png",png(image))
+            for name,value in assets.items():
+                put(archive,name,value)
+    with ZipFile(temporary) as archive:
+        need(archive.testzip() is None,"native ZIP 校验失败")
+        need(not any(name.startswith(CORE) or name.startswith(INCLUDE) for name in archive.namelist()),
+             "native-only 资源包不应包含核心着色器")
+    temporary.replace(output)
+    return output
+
+
+def write_gallery(root, folder, jar, models, lightmap_telemetry=False):
     """Encode one model at a time. All carriers share its data texture."""
     reports, catalog = [], ""
+    mesh=any(model.options.get("backend","ray")=="mesh" for model in models)
     with ZipFile(folder / PACK, "w") as archive:
         put(archive, "pack.mcmeta", {"pack": {
                     "description": "ModelUI-Lab 1.0.0 · Minecraft 26.3",
@@ -224,12 +329,17 @@ def write_gallery(root, folder, jar, models):
                 print("   提示", note)
         if outfits:
             put(archive, wardrobe.FONT, {"providers": [wardrobe.provider(row) for row in outfits]})
-        put(archive, MANIFEST, shader_info(root / "pack/shaders"))
-        for name, source in shader_sources(jar, root / "pack/shaders"):
+        put(archive, MANIFEST, shader_info(root / "pack/shaders",lightmap_telemetry,mesh))
+        for name, source in shader_sources(jar, root / "pack/shaders",lightmap_telemetry,mesh):
             put(archive, name, source)
     with ZipFile(folder / PACK) as archive:
-        composer.write_module(folder / MODULE, shader_info(root / "pack/shaders"),
-                              {name: archive.read(name) for name in archive.namelist() if name.startswith("assets/modelui/")}, composer.vanilla(jar))
+        module_assets = {name: archive.read(name) for name in archive.namelist() if name.startswith("assets/modelui/")}
+        if lightmap_telemetry:
+            module_assets[INCLUDE + "entry_item_fragment.glsl"] = (
+                b"#define LAB_LIGHTMAP_TELEMETRY\n" + module_assets[INCLUDE + "entry_item_fragment.glsl"])
+            module_assets[CORE + "lightmap.fsh"] = archive.read(CORE + "lightmap.fsh")
+        composer.write_module(folder / MODULE, shader_info(root / "pack/shaders",lightmap_telemetry,mesh),
+                              module_assets, vanilla_sources(jar,mesh))
     (folder / CATALOG).write_text(catalog + wardrobe.tsv(outfits), encoding="utf8")
     (folder / REPORT).write_text(json.dumps(reports + outfits, ensure_ascii=False, indent=2), encoding="utf8")
 
@@ -267,8 +377,17 @@ def validate_artifacts(folder: Path) -> None:
         about = json.loads(archive.read(MANIFEST))
         expected.add(MANIFEST)
         text = b"".join(archive.read(f"{INCLUDE}{name}.glsl") for name in INCLUDES)
-        need(about == {"protocol": PROTOCOL, "tile_version": encode.VERSION, "client": "26.3", "pack_format": PACK_FORMAT,
-                       "renderer": sha256(text).hexdigest()[:16]}, "协议说明与渲染模块不匹配")
+        telemetry=about.get("lightmap_telemetry") is True
+        mesh=about.get("mesh") is True
+        suffix=(b"lightmap-telemetry" if telemetry else b"")+(b"mesh" if mesh else b"")
+        expected_about={"protocol": PROTOCOL, "tile_version": encode.VERSION, "client": "26.3", "pack_format": PACK_FORMAT,
+                        "renderer": sha256(text+suffix).hexdigest()[:16]}
+        if telemetry:
+            expected_about["lightmap_telemetry"]=True
+            expected.add(CORE+"lightmap.fsh")
+        if mesh:
+            expected_about["mesh"]=True
+        need(about == expected_about, "协议说明与渲染模块不匹配")
         for name in composer.NAMES:
             expected.add(CORE + name)
             stage = "vertex" if name.endswith(".vsh") else "fragment"
@@ -287,8 +406,16 @@ def validate_artifacts(folder: Path) -> None:
         with ZipFile(folder / MODULE) as module:
             names = module.namelist()
             ours = {name for name in expected if name.startswith("assets/modelui/")}
-            need(module.testzip() is None and len(names) == len(set(names)) and {n for n in names if n.startswith("assets/")} == ours
-                 and all(module.read(name) == archive.read(name) for name in ours), "模块包与资源包不匹配")
+            module_ours = set(ours)
+            module_bytes = {name: archive.read(name) for name in ours}
+            if telemetry:
+                module_ours.update((INCLUDE + "entry_item_fragment.glsl", CORE + "lightmap.fsh"))
+                module_bytes[INCLUDE + "entry_item_fragment.glsl"] = (
+                    b"#define LAB_LIGHTMAP_TELEMETRY\n" + archive.read(INCLUDE + "entry_item_fragment.glsl"))
+                module_bytes[CORE + "lightmap.fsh"] = archive.read(CORE + "lightmap.fsh")
+            need(module.testzip() is None and len(names) == len(set(names))
+                 and {n for n in names if n.startswith("assets/") and not n.startswith("assets/modelui/vanilla/")} == module_ours
+                 and all(module.read(name) == data for name, data in module_bytes.items()), "模块包与资源包不匹配")
             need({k: v for k, v in json.loads(module.read(composer.MODULE)).items() if k != "module"} == about, "模块包的协议说明不匹配")
             need({composer.VANILLA + "core/" + name for name in composer.NAMES} <= set(names), "模块包缺少原版着色器")
 
@@ -341,14 +468,16 @@ def find_client(root, jar=None):
     return found
 
 
-def build(root=ROOT, *, output=None, jar=None):
+def build(root=ROOT, *, output=None, jar=None, lightmap_telemetry=False):
     output = Path(output or root)
     jar = find_client(root, jar)
     models = catalog_entries(make_catalog(root))
+    if lightmap_telemetry and any(model.options.get("backend", "ray") == "mesh" for model in models):
+        raise ValueError("lightmap 数据旁路暂不能与 mesh 后端同时启用")
     output.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output, prefix=".modelui-") as temp:
         stage = Path(temp)
-        write_gallery(root, stage, jar, models)
+        write_gallery(root, stage, jar, models, lightmap_telemetry)
         validate_artifacts(stage)
         publish(stage, output)
     print("已保存", len(models), "款模型，资源包与清单位于", output)
@@ -356,16 +485,24 @@ def build(root=ROOT, *, output=None, jar=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=ROOT, help="四份配套文件的目录")
+    parser.add_argument("--output", type=Path, default=None,
+                        help="普通构建为四份配套文件的目录，--native-only 时为 ZIP 文件")
     parser.add_argument("--jar", type=Path, help="26.3 客户端 jar，默认查找环境变量和常见启动器目录")
     parser.add_argument("--check", action="store_true", help="仅校验该目录下已有的制品")
+    parser.add_argument("--lightmap-telemetry", action="store_true",
+                        help="实验性 lightmap alpha 旁路，供 OpenGL/Vulkan 数据验证")
+    parser.add_argument("--native-only", action="store_true",
+                        help="仅生成不含任何核心着色器的 Native 静态模型 ZIP，可配合 --output 指定文件")
     args = parser.parse_args()
     try:
-        if args.check:
+        if args.native_only:
+            output=build_native_only(output=args.output)
+            print("已保存 Native 资源包",output)
+        elif args.check:
             validate_artifacts(args.output)
             print("资源包、清单和转换报告校验通过")
         else:
-            build(output=args.output, jar=args.jar)
+            build(output=args.output, jar=args.jar, lightmap_telemetry=args.lightmap_telemetry)
     except (OSError, BadZipFile, ValueError, KeyError, TypeError) as error:
         parser.error(str(error))
 

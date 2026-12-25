@@ -53,18 +53,28 @@ uniform sampler2D LAB_ATLAS;
 mat4 labProjection;
 mat4 labModelview;
 #include <modelui:world_fragment.glsl>
+#include <modelui:telemetry.glsl>
 // Everything declared here starts with lab. A LAB_ binding may expand to any other name, and a local variable of that name would hide it.
 // The early return stays. With two branches the Vulkan driver needs 177 instead of 168 registers.
 void main(){
     labProjection=LAB_PROJECTION;
     labModelview=LAB_MODELVIEW;
     if(labTile.w!=0){
+        if(labTile.w==LAB_RASTER){
+            gl_FragDepth=gl_FragCoord.z;
+            labBaseMain();
+            return;
+        }
         vec3 labPoint,labNormal;
         vec4 labPixel;
         bool labGlow;
         if(!labWorld(labPoint,labNormal,labPixel,labGlow))discard;
         gl_FragDepth=labDepth(labPoint);
-        if(!labGlow)labPixel=minecraft_mix_light(Light0_Direction,Light1_Direction,labNormal,labPixel)*LAB_LIGHT;
+        if(!labGlow){
+            int lighting=labLightingMode();
+            if(lighting==1)labPixel.rgb*=LAB_LIGHT.rgb;
+            else labPixel.rgb=minecraft_mix_light(Light0_Direction,Light1_Direction,labNormal,labPixel).rgb*LAB_LIGHT.rgb;
+        }
         labPixel.rgb=mix(LAB_OVERLAY.rgb,labPixel.rgb,LAB_OVERLAY.a);
         LAB_OUTPUT=apply_fog(labPixel*LAB_MODULATOR,fog_spherical_distance(labPoint),fog_cylindrical_distance(labPoint),
             FogEnvironmentalStart,FogEnvironmentalEnd,FogRenderDistanceStart,FogRenderDistanceEnd,FogColor);

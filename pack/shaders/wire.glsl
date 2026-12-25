@@ -14,6 +14,7 @@ ivec3 labPages;
 vec4 labLow;
 vec3 labHigh;
 bool labGlass;
+float labTextureTime;
 uvec3 labHalves(vec3 v){return uvec3(v*512.+32768.5);}
 void labSend(int extra,int more){
     uvec3 a=labHalves(labLow.xyz),b=labHalves(labHigh);

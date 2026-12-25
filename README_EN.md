@@ -26,6 +26,10 @@ The project explores the limits of the vanilla client rendering pipeline and pro
 - Player model and outfit previews.
 - Model rotation, zoom, and camera controls.
 - World-space depth occlusion, lighting, fog, and glow outlines.
+- Per-model directional, ambient, or emissive lighting policies.
+- Independent rotation, translation, and scale overrides for world item display contexts.
+- A static Mesh backend with explicit descriptors that submits rest-pose models through ordinary rasterized geometry.
+- A static Native backend that folds representable axis-aligned boxes back into real Minecraft item models.
 
 ### Models and Animation
 
@@ -35,6 +39,7 @@ The project explores the limits of the vanilla client rendering pipeline and pro
 - GPU skeletal animation with continuous interpolation.
 - Bone visibility animation.
 - Dynamic animation state and playback parameter control.
+- Independent clocks, speed, and cycle phase for geometry animation and texture flipbooks.
 - Adaptive animation sampling and data texture encoding.
 
 ### Rendering Performance
@@ -121,6 +126,9 @@ See the project verification documentation for test environments, performance me
 - Only the specified Minecraft client version is currently supported.
 - Compatibility with every third-party core shader and shader pack is not guaranteed.
 - Some advanced animation features are not yet implemented.
+- The `mesh` backend currently accepts static world item models. GUI previews still use the shared ray core.
+- The Native backend accepts only static, axis-aligned boxes without mirroring and cannot represent triangles, shears, animation or flipbooks.
+- The lightmap alpha data side channel is an experimental build option disabled by default and still requires OpenGL and Vulkan client validation.
 - New models and animations still require rebuilding and loading the resource pack.
 - Runtime parameters are limited by the data channels exposed by the vanilla client.
 - Low-end GPUs and additional hardware configurations still require further testing.
@@ -145,12 +153,26 @@ Project documentation covers:
 - Shader integration specification
 - CraftEngine integration
 - Verification and performance test records
+- [New model options](MODEL_OPTIONS_EN.md)
+- [Render backends and Iris compatibility levels](docs/RENDER_BACKENDS.md)
+- [Backend measurements](docs/PERFORMANCE.md)
 
 ## Contributing
 
 Issues, pull requests, compatibility reports, and performance test results are welcome.
 
 When reporting a rendering issue, please include the Minecraft version, GPU model, rendering backend, resource-pack configuration, and a reproducible model resource whenever possible.
+
+## Technical References
+
+The following projects informed the display-context, raster proxy geometry, carrier recovery, and lighting side-channel work in this branch:
+
+- [Godlander/objmc](https://github.com/Godlander/objmc)
+- [JagerMeistars/obj-cubed](https://github.com/JagerMeistars/obj-cubed)
+- [JNNGL/vanilla-shaders](https://github.com/JNNGL/vanilla-shaders)
+- [DartCat25/CEM-S](https://github.com/DartCat25/CEM-S)
+
+All four projects use the MIT License. ModelUI-Lab retains an independent data format and shader architecture.
 
 ## Contributors
 
