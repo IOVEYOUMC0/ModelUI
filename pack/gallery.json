@@ -1,0 +1,30 @@
+[
+  {
+    "file": "pack/courier.json",
+    "id": "courier",
+    "name": "铜翼信使",
+    "pitch": 13,
+    "spin": 12,
+    "accent": "6cdcca"
+  },
+  {
+    "file": "examples/manta.bbmodel",
+    "id": "manta",
+    "name": "星潮鳐",
+    "animation": "idle",
+    "pitch": 29,
+    "yaw": 22,
+    "spin": 12,
+    "accent": "73cfff"
+  },
+  {
+    "file": "examples/lantern.bbmodel",
+    "id": "lantern",
+    "name": "暖光提灯",
+    "animation": "idle",
+    "pitch": 10,
+    "yaw": 24,
+    "spin": 12,
+    "accent": "ffac52"
+  }
+]

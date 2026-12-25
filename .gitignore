@@ -1,0 +1,25 @@
+__pycache__/
+*.py[cod]
+.venv/
+build/
+dist/
+
+# Local game servers, client profiles and archived research
+qa/
+归档/
+archive/
+docs/
+
+# Generated packs, plugins and reports
+ModelUI-Lab.zip
+ModelUI-Lab-module.zip
+models.tsv
+models-report.json
+plugin/ModelUILab.jar
+plugin/build/
+composer/ModelUI-Composer.jar
+composer/build/
+
+# Imported user models
+models/*
+!models/README.md

@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "id": "sunwing",
+  "name": "日轮飞翼",
+  "model": "sunwing.bbmodel",
+  "attach": "body",
+  "animation": "idle",
+  "fps": 24
+}

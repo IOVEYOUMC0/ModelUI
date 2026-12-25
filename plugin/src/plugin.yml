@@ -1,0 +1,21 @@
+name: ModelUILab
+version: '1.0.0'
+main: lab.modelui.ModelUILab
+api-version: '26.3'
+softdepend: [CraftEngine]
+description: 多模型图鉴、玩家动态肖像、自定义试衣间和世界模型预览
+commands:
+  modelui:
+    description: 浏览模型、在玩家预览中试穿时装或在世界中放置模型
+    usage: /modelui [menu|grid|chest|dialog|camera|slider|orbit|stop|player|wardrobe|world|list|help] [id] [clip]
+    permission: modelui.preview
+permissions:
+  modelui.preview:
+    description: 在自己的界面中浏览模型
+    default: true
+  modelui.world:
+    description: 在世界中放置和移除自己的临时模型预览
+    default: op
+  modelui.world.clearall:
+    description: 移除所有玩家的世界模型预览
+    default: op

@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "id": "aurora",
+  "name": "极光信使",
+  "model": "aurora.bbmodel",
+  "bind": {
+    "head": "head",
+    "body": "body",
+    "right_arm": "right_arm",
+    "left_arm": "left_arm",
+    "right_leg": "right_leg",
+    "left_leg": "left_leg"
+  },
+  "animation": "idle",
+  "fps": 20
+}

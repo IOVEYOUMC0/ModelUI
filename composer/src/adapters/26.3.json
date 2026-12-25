@@ -1,0 +1,120 @@
+{
+  "client": "26.3",
+  "pack_format": [97, 1],
+  "overlay": "modelui_26_3",
+  "locations": 16,
+  "atlas": ["LAB_ATLAS", "sampler2D", "Sampler0"],
+  "programs": {
+    "core/text": {
+      "carrier": "defined(IS_GUI) && !defined(IS_GRAYSCALE)",
+      "variants": [
+        {"name": "GUI_TEXT", "defines": {"IS_GUI": ""}},
+        {"name": "GUI_TEXT_GRAYSCALE", "defines": {"IS_GUI": "", "IS_GRAYSCALE": ""}},
+        {"name": "TEXT", "defines": {}},
+        {"name": "TEXT_GRAYSCALE", "defines": {"IS_GRAYSCALE": ""}},
+        {"name": "TEXT_SEE_THROUGH", "defines": {"IS_SEE_THROUGH": ""}},
+        {"name": "TEXT_GRAYSCALE_SEE_THROUGH", "defines": {"IS_SEE_THROUGH": "", "IS_GRAYSCALE": ""}},
+        {"name": "OIT_TEXT:depth_bounds", "defines": {"OIT": "", "OIT_COEFF_ATTACHMENT_COUNT": "2", "OIT_COEFF_COUNT": "8", "OIT_WAVELET_RANK": "2", "OIT_ALPHA_ONLY": "", "OIT_DEPTH_BOUNDS": ""}},
+        {"name": "OIT_TEXT:transmittance", "defines": {"OIT": "", "OIT_COEFF_ATTACHMENT_COUNT": "2", "OIT_COEFF_COUNT": "8", "OIT_WAVELET_RANK": "2", "OIT_ALPHA_ONLY": "", "OIT_TRANSMITTANCE": ""}},
+        {"name": "OIT_TEXT:accumulate", "defines": {"OIT": "", "OIT_COEFF_ATTACHMENT_COUNT": "2", "OIT_COEFF_COUNT": "8", "OIT_WAVELET_RANK": "2", "OIT_ACCUMULATE": ""}},
+        {"name": "OIT_TEXT_GRAYSCALE:depth_bounds", "defines": {"OIT": "", "OIT_COEFF_ATTACHMENT_COUNT": "2", "OIT_COEFF_COUNT": "8", "OIT_WAVELET_RANK": "2", "OIT_ALPHA_ONLY": "", "OIT_DEPTH_BOUNDS": "", "IS_GRAYSCALE": ""}},
+        {"name": "OIT_TEXT_GRAYSCALE:transmittance", "defines": {"OIT": "", "OIT_COEFF_ATTACHMENT_COUNT": "2", "OIT_COEFF_COUNT": "8", "OIT_WAVELET_RANK": "2", "OIT_ALPHA_ONLY": "", "OIT_TRANSMITTANCE": "", "IS_GRAYSCALE": ""}},
+        {"name": "OIT_TEXT_GRAYSCALE:accumulate", "defines": {"OIT": "", "OIT_COEFF_ATTACHMENT_COUNT": "2", "OIT_COEFF_COUNT": "8", "OIT_WAVELET_RANK": "2", "OIT_ACCUMULATE": "", "IS_GRAYSCALE": ""}}
+      ],
+      "vertex": {
+        "entry": "modelui:entry_text_vertex.glsl",
+        "attributes": [["LAB_POSITION", "vec3", "Position", 0], ["LAB_COLOR", "vec4", "Color", 1], ["LAB_UV", "vec2", "UV0", 2]],
+        "members": [
+          ["LAB_PROJECTION", "mat4", "ProjMat", "minecraft:projection.glsl"],
+          ["LAB_MODELVIEW", "mat4", "ModelViewMat", "minecraft:dynamictransforms.glsl"],
+          ["LAB_TIME", "float", "GameTime", "minecraft:globals.glsl"]
+        ]
+      },
+      "fragment": {"entry": "modelui:entry_text_fragment.glsl", "outputs": [["LAB_OUTPUT", "vec4", "fragColor", 0]], "members": [["LAB_MODULATOR", "vec4", "ColorModulator", "minecraft:dynamictransforms.glsl"]]},
+      "own": [["LAB_LOC_WIRE", 5, 4]],
+      "share": [{"values": [["LAB_COORD", "vec2", "texCoord0"]], "else": ["LAB_LOC_COORD", 1]}]
+    },
+    "core/item": {
+      "carrier": "defined(ALPHA_CUTOUT) && !defined(OIT_ALPHA_ONLY)",
+      "variants": [
+        {"name": "ITEM", "defines": {"ALPHA_CUTOUT": "0.1"}},
+        {"name": "ITEM_GLINT", "defines": {"ALPHA_CUTOUT": "0.1", "GLINT": ""}},
+        {"name": "ITEM_GLINT_SPECIAL", "defines": {"ALPHA_CUTOUT": "0.1", "GLINT": "", "GLINT_SPECIAL": ""}},
+        {"name": "OIT_ITEM:depth_bounds", "defines": {"ALPHA_CUTOUT": "0.1", "OIT": "", "OIT_COEFF_ATTACHMENT_COUNT": "2", "OIT_COEFF_COUNT": "8", "OIT_WAVELET_RANK": "2", "OIT_ALPHA_ONLY": "", "OIT_DEPTH_BOUNDS": ""}},
+        {"name": "OIT_ITEM:transmittance", "defines": {"ALPHA_CUTOUT": "0.1", "OIT": "", "OIT_COEFF_ATTACHMENT_COUNT": "2", "OIT_COEFF_COUNT": "8", "OIT_WAVELET_RANK": "2", "OIT_ALPHA_ONLY": "", "OIT_TRANSMITTANCE": ""}},
+        {"name": "OIT_ITEM:accumulate", "defines": {"ALPHA_CUTOUT": "0.1", "OIT": "", "OIT_COEFF_ATTACHMENT_COUNT": "2", "OIT_COEFF_COUNT": "8", "OIT_WAVELET_RANK": "2", "OIT_ACCUMULATE": ""}},
+        {"name": "OIT_ITEM_GLINT:accumulate", "defines": {"ALPHA_CUTOUT": "0.1", "OIT": "", "OIT_COEFF_ATTACHMENT_COUNT": "2", "OIT_COEFF_COUNT": "8", "OIT_WAVELET_RANK": "2", "OIT_ACCUMULATE": "", "GLINT": ""}},
+        {"name": "OIT_ITEM_GLINT_SPECIAL:accumulate", "defines": {"ALPHA_CUTOUT": "0.1", "OIT": "", "OIT_COEFF_ATTACHMENT_COUNT": "2", "OIT_COEFF_COUNT": "8", "OIT_WAVELET_RANK": "2", "OIT_ACCUMULATE": "", "GLINT": "", "GLINT_SPECIAL": ""}}
+      ],
+      "vertex": {
+        "entry": "modelui:entry_item_vertex.glsl",
+        "attributes": [
+          ["LAB_POSITION", "vec3", "Position", 0],
+          ["LAB_COLOR", "vec4", "Color", 1],
+          ["LAB_UV", "vec2", "UV0", 2],
+          ["LAB_NORMAL", "vec3", "Normal", 6]
+        ],
+        "members": [
+          ["LAB_PROJECTION", "mat4", "ProjMat", "minecraft:projection.glsl"],
+          ["LAB_MODELVIEW", "mat4", "ModelViewMat", "minecraft:dynamictransforms.glsl"],
+          ["LAB_TIME", "float", "GameTime", "minecraft:globals.glsl"]
+        ]
+      },
+      "fragment": {
+        "entry": "modelui:entry_item_fragment.glsl",
+        "outputs": [["LAB_OUTPUT", "vec4", "fragColor", 0]],
+        "inputs": [["LAB_LIGHT", "vec4", "lightMapColor"], ["LAB_OVERLAY", "vec4", "overlayColor"]],
+        "members": [
+          ["LAB_PROJECTION", "mat4", "ProjMat", "minecraft:projection.glsl"],
+          ["LAB_MODELVIEW", "mat4", "ModelViewMat", "minecraft:dynamictransforms.glsl"],
+          ["LAB_MODULATOR", "vec4", "ColorModulator", "minecraft:dynamictransforms.glsl"],
+          ["", "vec3", "Light0_Direction", "minecraft:light.glsl"],
+          ["", "vec3", "Light1_Direction", "minecraft:light.glsl"],
+          ["", "vec4", "FogColor", "minecraft:fog.glsl"],
+          ["", "float", "FogEnvironmentalStart", "minecraft:fog.glsl"],
+          ["", "float", "FogEnvironmentalEnd", "minecraft:fog.glsl"],
+          ["", "float", "FogRenderDistanceStart", "minecraft:fog.glsl"],
+          ["", "float", "FogRenderDistanceEnd", "minecraft:fog.glsl"]
+        ],
+        "functions": [
+          ["vec4", "minecraft_mix_light", "vec3,vec3,vec3,vec4"],
+          ["vec4", "apply_fog", "vec4,float,float,float,float,float,float,vec4"],
+          ["float", "fog_spherical_distance", "vec3"],
+          ["float", "fog_cylindrical_distance", "vec3"]
+        ]
+      },
+      "own": [["LAB_LOC_ANCHOR", 2, 7], ["LAB_LOC_WIRE", 3, 9], ["LAB_LOC_CAMERA", 1, 12]],
+      "share": [
+        {
+          "values": [["", "vec4", "vertexColor"], ["", "float", "sphericalVertexDistance"], ["", "float", "cylindricalVertexDistance"], ["", "vec2", "texCoord0"]],
+          "else": ["LAB_LOC_FIRST", 2]
+        }
+      ]
+    },
+    "core/rendertype_outline": {
+      "carrier": "1",
+      "variants": [{"name": "OUTLINE", "defines": {}}],
+      "vertex": {
+        "entry": "modelui:entry_outline_vertex.glsl",
+        "attributes": [["LAB_POSITION", "vec3", "Position", 0], ["LAB_UV", "vec2", "UV0", 2]],
+        "members": [
+          ["LAB_PROJECTION", "mat4", "ProjMat", "minecraft:projection.glsl"],
+          ["LAB_MODELVIEW", "mat4", "ModelViewMat", "minecraft:dynamictransforms.glsl"],
+          ["LAB_TIME", "float", "GameTime", "minecraft:globals.glsl"]
+        ]
+      },
+      "fragment": {
+        "entry": "modelui:entry_outline_fragment.glsl",
+        "outputs": [["LAB_OUTPUT", "vec4", "fragColor", 0]],
+        "inputs": [["LAB_GLOW", "vec4", "vertexColor"]],
+        "members": [
+          ["LAB_PROJECTION", "mat4", "ProjMat", "minecraft:projection.glsl"],
+          ["LAB_MODELVIEW", "mat4", "ModelViewMat", "minecraft:dynamictransforms.glsl"],
+          ["LAB_MODULATOR", "vec4", "ColorModulator", "minecraft:dynamictransforms.glsl"]
+        ]
+      },
+      "own": [["LAB_LOC_FIRST", 2, 2], ["LAB_LOC_ANCHOR", 2, 7], ["LAB_LOC_WIRE", 3, 9], ["LAB_LOC_CAMERA", 1, 12]],
+      "share": []
+    }
+  }
+}
