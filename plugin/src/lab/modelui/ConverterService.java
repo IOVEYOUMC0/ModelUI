@@ -52,9 +52,9 @@ final class ConverterService {
             callback.accept(new Result(null, null, "请先配置并开启 converter。"));
             return;
         }
+        Path cache=ModelUIStorage.resolve(data,config.getString("converter.cache-directory",".model-cache"));
         submit(staging, () -> {
             if (convert) {
-                Path cache = ModelUIStorage.resolve(data, config.getString("converter.cache-directory", ".model-cache"));
                 build(staging, root, new PackBuilder.Options(jobs, raySteps, Duration.ofSeconds(timeout),
                     memory << 20, cache));
                 return ArtifactStore.validate(staging);
@@ -114,15 +114,9 @@ final class ConverterService {
     }
 
     private void build(Path staging, Path root, PackBuilder.Options options) throws IOException {
-        try {
-            PackBuilder.build(root, staging, options, (completed, total, current) -> {
+        PackBuilder.build(root, staging, options, (completed, total, current) -> {
                 if (plugin != null) plugin.getLogger().fine("ModelUI compile " + completed + "/" + total + " " + current);
-            });
-        } finally {
-            building = null;
-            active = null;
-            if (closed) ArtifactStore.deleteTree(staging, data);
-        }
+        });
     }
 
     synchronized void cleanup(Path path) {
@@ -139,12 +133,13 @@ final class ConverterService {
         if (flight != null) flight.cancel(true);
         Path current = building;
         Path path = pending;
-        worker.shutdownNow();
+        // Keep queued cleanup operations. cancel(true) above targets only the active build.
+        worker.shutdown();
         if (current != null || path != null) {
             // Let the interrupted compiler unwind before cleanup. Deleting concurrently can race a
             // writer on Windows and leave newly created files behind.
             Thread.ofPlatform().daemon().name("ModelUI converter cleanup").start(() -> {
-                try { worker.awaitTermination(5, TimeUnit.SECONDS); }
+                try { worker.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS); }
                 catch (InterruptedException error) { Thread.currentThread().interrupt(); }
                 if (current != null) ArtifactStore.deleteTree(current, data);
                 if (path != null && !path.equals(current)) ArtifactStore.deleteTree(path, data);

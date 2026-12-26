@@ -8,6 +8,12 @@ public final class Scene {
     public record Bone(String id,String name,int parent,double[] pivot,double[] rotation) {}
     public record Face(int image,double[] uv,int turn) {}
     public record Box(int bone,double[] centre,double[] half,double[] transform,Face[] faces,boolean glow) {}
+    public record Triangle(int bone,double[][] points,Face face,boolean glow) {}
+    public record Locator(String name,int bone,double[] position,double[] rotation) {}
+    public final List<Triangle> triangles=new ArrayList<>();
+    record Attachment(int shift,double scale,Animation animation) {}
+    final List<Attachment> attachments=new ArrayList<>();
+    public final List<Locator> locators=new ArrayList<>();
     public record Texture(BufferedImage pixels,double uScale,double vScale,int frames,double fps) {}
     public static final List<String> SIDES=List.of("east","west","up","down","south","north");
     public final List<Bone> bones = new ArrayList<>();

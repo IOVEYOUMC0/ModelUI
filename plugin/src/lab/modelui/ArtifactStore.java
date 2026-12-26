@@ -52,7 +52,10 @@ final class ArtifactStore {
         MessageDigest hash = digest(algorithm);
         try (var in = Files.newInputStream(file)) {
             byte[] buffer = new byte[65536];
-            for (int n; (n = in.read(buffer)) >= 0;) hash.update(buffer, 0, n);
+            for (int n; (n = in.read(buffer)) >= 0;) {
+                if(Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException();
+                hash.update(buffer, 0, n);
+            }
         }
         return HexFormat.of().formatHex(hash.digest());
     }
@@ -188,6 +191,7 @@ final class ArtifactStore {
             long size = 0;
             try (var input = file.getInputStream(entry)) {
                 for (int n; (n = input.read(buffer)) >= 0;) {
+                    if(Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException();
                     require((total += n) <= 512L << 20 && (size += n) <= entry.getSize(), path);
                     crc.update(buffer, 0, n);
                     sha.update(buffer, 0, n);

@@ -9,7 +9,7 @@ final class Tape {
     int size;
     int alloc(int n) {
         int at=size;
-        require(n>=0 && size+n<=1024*1024,"Tile exceeds 1024²");
+        require(n>=0 && n<=1024*1024-size,"Tile exceeds 1024²");
         size+=n;
         if(size>data.length) data=Arrays.copyOf(data,Math.min(1024*1024,Math.max(size,2*data.length)));
         return at;
@@ -32,7 +32,8 @@ final class Tape {
         vector(data,at,box[0],box[1],box[2],512);
         vector(data,at+2,box[3],box[4],box[5],512);
     }
-    void quaternion(int at,double[] m) {
+    void quaternion(int at,double[] m) { quaternion(data,at,m,null,0); }
+    static void quaternion(int[] data,int at,double[] m,double[] decoded,int offset) {
         double[] q={1+m[0]-m[5]-m[10],1-m[0]+m[5]-m[10],1-m[0]-m[5]+m[10],1+m[0]+m[5]+m[10]};
         int largest=0;
         for(int i=1;i<4;i++) if(q[i]>q[largest]) largest=i;
@@ -46,10 +47,17 @@ final class Tape {
             q[3]=(m[4*k+j]-m[4*j+k])/denom;
         }
         long packed=(long)largest<<45;
+        double sum=0;
         for(int i=0,b=0;i<4;i++) if(i!=largest) {
-            packed|=(long)Math.clamp(round(q[i]*23169)+16384,0,32767)<<b;
+            int v=Math.clamp(round(q[i]*23169)+16384,0,32767);
+            packed|=(long)v<<b;
+            if(decoded!=null) {
+                double x=decoded[offset+i]=(v-16384)/23169.;
+                sum+=x*x;
+            }
             b+=15;
         }
+        if(decoded!=null) decoded[offset+largest]=Math.sqrt(Math.max(0,1-sum));
         data[at]=(int)packed&0xffffff; data[at+1]=(int)(packed>>24);
     }
 }

@@ -11,7 +11,23 @@ subprojects {
         preserveFileTimestamps = false
         reproducibleFileOrder = true
     }
-    tasks.named('test') { enabled = false } // The project's tests are standalone Java mains.
+    repositories { mavenCentral() }
+    dependencies {
+        testImplementation platform('org.junit:junit-bom:5.13.4')
+        testImplementation 'org.junit.jupiter:junit-jupiter'
+        testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    }
+    sourceSets.test.java.srcDir rootProject.file('gradle/test')
+    test {
+        useJUnitPlatform()
+        workingDir = rootDir
+        doFirst { rootProject.layout.buildDirectory.get().asFile.mkdirs() }
+        // Scan only this project's compiled tests. Test resources and real fixtures are read at runtime.
+        systemProperty 'modelui.tests', sourceSets.test.java.classesDirectory.get().asFile
+        inputs.files(rootProject.fileTree('examples'), rootProject.fileTree('fashion'),
+            rootProject.fileTree('pack') { exclude '**/__pycache__/**' })
+        testLogging { events 'failed', 'passed'; exceptionFormat = 'full'; showStandardStreams = true }
+    }
 }
 project(':modelui-composer') {
     processResources { from('src') { include 'adapters/**' } }
@@ -44,6 +60,7 @@ def paper = { p ->
 project(':modelui-api') {
     sourceSets.main.java.srcDirs = ['../plugin/src']
     sourceSets.main.java.include 'lab/modelui/api/**'
+    jar { archiveFileName = 'ModelUI-API.jar' }
     dependencies {
         api project(':modelui-composer')
         compileOnly paper(project)
@@ -60,8 +77,18 @@ project(':modelui-plugin') {
         stubsCompileOnly paper(project)
         compileOnly sourceSets.stubs.output
     }
-    sourceSets.test.java.include '*Test.java'
-    sourceSets.test.java.exclude 'CraftEngine*'
+    repositories {
+        exclusiveContent {
+            forRepository { maven { url = 'https://repo.momirealms.net/releases/' } }
+            filter { includeGroup 'net.momirealms' }
+        }
+    }
+    dependencies {
+        testImplementation project(':modelui-composer').sourceSets.test.output
+        testImplementation 'net.momirealms:craft-engine-core:26.12'
+        testRuntimeOnly 'net.momirealms:craft-engine-bukkit:26.12'
+        testRuntimeOnly 'com.google.jimfs:jimfs:1.3.1'
+    }
     processResources { from('src') { include '*.yml' } }
     jar { archiveFileName = 'ModelUILab.jar' }
 }
@@ -73,17 +100,11 @@ project(':modelui-plugin') {
         exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA'
     }
 }
-def checks = [composer:['ComposerTest'], compiler:['CompilerTest'], pack:['PackTest'],
-              plugin:['CatalogTest','WorldTagTest','PreviewTest','ExtensionApiTest','ConverterTest','CommandRouterTest']]
-checks.each { part, tests ->
-    def p = project(":modelui-${part}")
-    tests.each { name ->
-        def runner = p.tasks.register("run${name}", JavaExec) {
-            dependsOn p.testClasses
-            workingDir = rootDir
-            classpath = p.sourceSets.test.runtimeClasspath
-            mainClass = 'lab.modelui.' + (part == 'plugin' ? '' : part + '.') + name
-        }
-        p.tasks.named('check') { dependsOn runner }
+subprojects {
+    test {
+        def artifact = tasks.named('jar', Jar).flatMap { it.archiveFile }
+        inputs.file(artifact)
+        systemProperty 'modelui.jar', artifact.get().asFile
     }
+    tasks.named('check') { dependsOn jar }
 }

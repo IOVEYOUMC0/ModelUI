@@ -17,7 +17,7 @@ public final class RayTile {
     private final Artwork art;
     private final int[] head=new int[64];
     private final int lighting;
-    private int depth,faceBase,uvShift,width,height,artY,meshStart,faceCount;
+    private int depth,stride,uvShift,width,height,artY,meshStart,faceCount;
     private final double[] bounds=empty();
     public RayTile(Scene scene,Map<String,Object> options,Budget budget) {
         this.scene=scene; this.options=options;
@@ -26,23 +26,31 @@ public final class RayTile {
         if(backend.equals("native")) NativeModel.validate(scene,options);
         lighting=List.of("directional","ambient","emissive").indexOf(str(options,"lighting","directional").replace("flat","directional"));
         require(lighting>=0,"Invalid lighting");
+        if(backend.equals("mesh")) require(!flag(sub(options,"world"),"stretch",false),"Mesh cannot stretch");
+        long records=scene.triangles.size()+6L*scene.boxes.size();
+        budget.check((8L<<20)+records*(backend.equals("mesh")?4000:480));
         geometry=rest(scene); motion=new MotionTable(scene,geometry,options,budget);
-        if(!backend.equals("ray")) require(motion.clips.stream().allMatch(a->a.length==0),"Static backend requires static clips");
+        if(!backend.equals("ray")) require(motion.clips.stream().allMatch(a->a.length==0)
+            && motion.groups.stream().allMatch(g->g.bone<0),"Static backend requires a static bind pose");
         art=new Artwork(scene,backend.equals("native")?2:0);
     }
     private void buildGeometry() {
         int first=0;
-        head[4]=tape.alloc(geometry.size()*7);
-        head[7]=tape.alloc(motion.groups.size()*6);
+        stride=geometry.stream().anyMatch(g->g.triangle() || turned(g))?7:5;
+        head[4]=tape.alloc(geometry.size()*stride);
         head[6]=tape.size;
         var ordered=new ArrayList<Geometry>();
-        int instance=head[7];
+        int[] roots=new int[motion.groups.size()];
+        int index=0;
         for(var group:motion.groups) {
+            motion.budget.check();
+            double[][] snapped=snap(group);
             double[][] boxes=new double[group.parts.size()][6];
             for(int j=0;j<boxes.length;j++) {
                 var g=group.parts.get(j);
                 for(int k=0;k<6;k++) {
                     double v=(g.bounds[k]-group.origin[k%3])*motion.unit;
+                    if(snapped[j]!=null) v=snapped[j][k];
                     boxes[j][k]=(k<3?Math.floor(v*512-16):Math.ceil(v*512+16))/512;
                 }
                 union(group.local,boxes[j]);
@@ -50,53 +58,150 @@ public final class RayTile {
             var tree=new Index(tape,head[6],boxes,false);
             int root=tree.build(group.local,first);
             depth=Math.max(depth,tree.depth);
-            tape.bounds(instance,group.local); tape.data[instance+4]=root;
-            instance+=6;
+            roots[index++]=root;
             for(int j:tree.order) {
                 Geometry g=group.parts.get(j);
                 ordered.add(g);
-                int at=7*first++;
+                int at=stride*first++;
+                if(g.triangle()) {
+                    double[][] p=new double[3][3];
+                    for(int a=0;a<3;a++) for(int b=0;b<3;b++)
+                        p[a][b]=Math.rint((g.vertices[a][b]-group.origin[b])*motion.unit*256)/256;
+                    vector(tape.data,at,p[0][0],p[0][1],p[0][2],512);
+                    for(int a=1;a<=2;a++) vector(tape.data,at+(a==1?2:5),
+                        p[a][0]-p[0][0],p[a][1]-p[0][1],p[a][2]-p[0][2],256);
+                    require(normal(p,null)>0,"Triangle collapses on v5 fixed-point grid");
+                    tape.data[at+4]=2<<18;
+                    faceCount++;
+                    continue;
+                }
+                if(snapped[j]!=null) {
+                    double[] a=snapped[j];
+                    vector(tape.data,at,a[0]+a[3],a[1]+a[4],a[2]+a[5],256);
+                    vector(tape.data,at+2,a[3]-a[0],a[4]-a[1],a[5]-a[2],256);
+                    for(var f:g.faces) if(f!=null) faceCount++;
+                    continue;
+                }
                 vector(tape.data,at,(g.centre[0]-group.origin[0])*motion.unit,(g.centre[1]-group.origin[1])*motion.unit,
                     (g.centre[2]-group.origin[2])*motion.unit,512);
                 vector(tape.data,at+2,Math.max(.012,g.half[0]*motion.unit),Math.max(.012,g.half[1]*motion.unit),
                     Math.max(.012,g.half[2]*motion.unit),512);
-                if(Math.abs(g.axes[0]+g.axes[5]+g.axes[10]-3)>1e-10) {
+                if(turned(g)) {
                     tape.data[at+4]=1<<18;
                     tape.quaternion(at+5,g.axes);
                 }
                 for(var f:g.box.faces()) if(f!=null) faceCount++;
             }
         }
-        head[5]=faceBase=tape.alloc(ordered.size()+2*faceCount);
+        head[7]=tape.alloc(roots.length*6);
+        for(int i=0;i<roots.length;i++) {
+            int at=head[7]+6*i;
+            tape.bounds(at,motion.groups.get(i).local);
+            tape.data[at+4]=roots[i];
+        }
+        head[5]=tape.size;
+        var seen=new HashMap<List<Object>,Integer>();
         for(int i=0;i<ordered.size();i++) {
+            Budget.poll();
             var g=ordered.get(i);
-            int at=faceBase++;
-            tape.data[7*i+4]|=at-head[5];
-            int flags=g.box.glow()?1<<18:0,page=-1;
-            for(int side=0;side<6;side++) {
-                var f=g.box.faces()[side]; if(f==null) continue;
+            var key=new ArrayList<Object>();
+            key.add(g.glow);
+            int size=1;
+            for(var f:g.faces) {
+                if(f==null) { key.add(null); continue; }
+                size+=f.uv().length/2;
+                key.add(art.canonical[f.image()]); key.add(f.turn());
+                for(double v:f.uv()) key.add(v);
+            }
+            Integer at=seen.get(key);
+            if(at==null) {
+                at=tape.alloc(size);
+                seen.put(key,at); materialOrder.put(at,g);
+            }
+            require(at-head[5]<262144,"Face table exceeds 18 bits");
+            tape.data[stride*i+4]|=at-head[5];
+        }
+    }
+    // Snap planes together, then separate overlapping coplanar surfaces in author order.
+    // Two 1/512 steps exceed LAB_TIE, so BVH leaf ordering cannot change the winner.
+    private double[][] snap(MotionTable.Group group) {
+        double[][] boxes=new double[group.parts.size()][];
+        var ids=new ArrayList<Integer>();
+        for(int i=0;i<boxes.length;i++) {
+            var g=group.parts.get(i);
+            if(g.triangle() || turned(g)) continue;
+            double[] b=boxes[i]=new double[6];
+            for(int j=0;j<3;j++) {
+                double x=(g.centre[j]-group.origin[j])*motion.unit,h=Math.max(.012,g.half[j]*motion.unit);
+                b[j]=Math.rint((x-h)*256)/256;
+                b[j+3]=Math.max(b[j]+6./256,Math.rint((x+h)*256)/256);
+            }
+            ids.add(i);
+        }
+        double[][] original=boxes.clone();
+        for(int i:ids) original[i]=boxes[i].clone();
+        for(int side=0;side<6;side++) {
+            int axis=side/2,u=(axis+1)%3,v=(axis+2)%3,sign=1-2*(side%2),p=axis+(sign>0?3:0);
+            var order=new ArrayList<Integer>();
+            for(int i:ids) if(group.parts.get(i).faces[side]!=null) order.add(i);
+            order.sort(Comparator.comparingDouble(i->original[i][p]*sign));
+            for(int j=1;j<order.size();j++) {
+                motion.budget.check();
+                int i=order.get(j);
+                var a=original[i];
+                double plane=a[p]*sign;
+                for(int k=j-1;k>=0;k--) {
+                    int earlier=order.get(k);
+                    var b=original[earlier];
+                    if((a[p]-b[p])*sign>13./256) break;
+                    if(Math.min(a[u+3],b[u+3])-Math.max(a[u],b[u])>.02 &&
+                       Math.min(a[v+3],b[v+3])-Math.max(a[v],b[v])>.02)
+                        plane=Math.max(plane,boxes[earlier][p]*sign+1./256);
+                }
+                require(plane-a[p]*sign<=12./256,"Too many overlapping coplanar surfaces");
+                boxes[i][p]=plane*sign;
+            }
+        }
+        return boxes;
+    }
+    private static boolean turned(Geometry g) {
+        return Math.abs(g.axes[0]+g.axes[5]+g.axes[10]-3)>1e-10;
+    }
+    static double normal(double[][] p,int[] out) {
+        double[] n=new double[3];
+        double length=0;
+        for(int i=0;i<3;i++) {
+            int a=(i+1)%3,b=(i+2)%3;
+            n[i]=(p[1][a]-p[0][a])*(p[2][b]-p[0][b])-(p[1][b]-p[0][b])*(p[2][a]-p[0][a]);
+            length+=n[i]*n[i];
+        }
+        length=Math.sqrt(length);
+        if(out!=null) for(int i=0;i<3;i++) out[i]=128+round(n[i]*127/length);
+        return length;
+    }
+    private final Map<Integer,Geometry> materialOrder=new LinkedHashMap<>();
+    private void materials() {
+        uvShift=Math.min(4,Integer.numberOfTrailingZeros(Integer.highestOneBit(4095/Math.max(width,art.height))));
+        for(var entry:materialOrder.entrySet()) {
+            var g=entry.getValue();
+            int at=entry.getKey(),page=-1,flags=g.glow?1<<18:0;
+            boolean soft=false,opaque=true;
+            for(int side=0;side<g.faces.length;side++) {
+                var f=g.faces[side];
+                if(f==null) continue;
                 int book=art.book[f.image()];
                 require(page<0 || page==book,"Cannot mix flipbook clocks on a single cube");
                 page=book;
                 flags|=1<<side | f.turn()<<(6+side*2) | book<<19;
-                faceBase+=2;
+                int alpha=art.alpha(f);
+                soft|=(alpha&1)!=0; opaque&=(alpha&2)!=0;
+                for(int coord=0;coord<f.uv().length;coord+=2) {
+                    int u=round(art.uv(f,coord)*(1<<uvShift)),v=round(art.uv(f,coord+1)*(1<<uvShift));
+                    require((u|v)>>>12==0,"UV overflow");
+                    tape.data[++at]=rgb(u&255,v&255,(u>>8)|(v>>8)<<4);
+                }
             }
-            tape.data[at]=flags;
-        }
-        materialOrder=ordered;
-    }
-    private List<Geometry> materialOrder;
-    private void materials() {
-        uvShift=Math.min(4,Integer.numberOfTrailingZeros(Integer.highestOneBit(4095/Math.max(width,art.height))));
-        for(int i=0;i<materialOrder.size();i++) {
-            var g=materialOrder.get(i);
-            int at=head[5]+(tape.data[7*i+4]&262143);
-            if(art.partial) tape.data[at]|=1<<21;
-            for(var f:g.box.faces()) if(f!=null) for(int coord=0;coord<4;coord+=2) {
-                int u=round(art.uv(f,coord)*(1<<uvShift)),v=round(art.uv(f,coord+1)*(1<<uvShift));
-                require((u|v)>>>12==0,"UV overflow");
-                tape.data[++at]=rgb(u&255,v&255,(u>>8)|(v>>8)<<4);
-            }
+            tape.data[entry.getKey()]=flags|(soft?1<<21:0)|(opaque?1<<22:0);
         }
     }
     private void layout() {
@@ -147,41 +252,16 @@ public final class RayTile {
             require(Double.isFinite(s),"Light direction");
             head[29]=rgb(128+round(s*v[0]),128+round(s*v[1]),128+round(s*v[2]));
         }
-        double [] frameLow={Double.POSITIVE_INFINITY,Double.POSITIVE_INFINITY,Double.POSITIVE_INFINITY},
-                frameHigh={Double.NEGATIVE_INFINITY,Double.NEGATIVE_INFINITY,Double.NEGATIVE_INFINITY};
-        for(var g:geometry) for(int b=0;b<8;b++) {
-            for(int axis=0;axis<3;axis++) {
-                double value=g.corner(axis,b);
-                frameLow[axis]=Math.min(frameLow[axis],value);
-                frameHigh[axis]=Math.max(frameHigh[axis],value);
-            }
-        }
-        double [] frameCentre={(frameLow[0]+frameHigh[0])/2,(frameLow[1]+frameHigh[1])/2,
-                (frameLow[2]+frameHigh[2])/2};
-        double angle=Math.toRadians(pitch),yawAngle=Math.PI*2*yaw/255;
-        double c=Math.cos(angle),s=Math.sin(angle),cy=Math.cos(yawAngle),sy=Math.sin(yawAngle);
-        double radius=0,rise=0,across=0,along=0;
-        for(var g:geometry) for(int b=0;b<8;b++) {
-            double qx=g.corner(0,b)-frameCentre[0],qy=g.corner(1,b)-frameCentre[1],
-                    qz=g.corner(2,b)-frameCentre[2];
-            double r=Math.hypot(qx,qz);
-            radius=Math.max(radius,r);
-            rise=Math.max(rise,Math.abs(qy)*c+Math.abs(s)*r);
-            across=Math.max(across,Math.abs(qx*cy-qz*sy));
-            along=Math.max(along,Math.abs(qy*c-(qx*sy+qz*cy)*s));
-        }
-        double fit=Math.min(37/Math.max(.001,radius),31/Math.max(.001,rise));
-        if(spin==0){radius=across;rise=along;}
-        double pixelWidth=Math.min(37,radius*fit),pixelHeight=Math.min(31,rise*fit);
-        vector(head,17,frameCentre[0]-motion.centre[0],frameCentre[1]-motion.centre[1],
-            frameCentre[2]-motion.centre[2],512);
-        head[19]=Math.min(0xffffff,round(65536*fit/motion.unit));
-        head[20]=rgb(Math.min(255,(int)Math.ceil(4*(pixelWidth+.125))),
-                Math.min(255,(int)Math.ceil(4*(pixelHeight+.125))),0);
+        double[] frame=motion.frame(Math.toRadians(pitch),Math.PI*2*yaw/255,spin!=0);
+        vector(head,17,frame[0],frame[1],frame[2],512);
+        head[19]=Math.min(0xffffff,round(65536*frame[3]));
+        head[20]=rgb(Math.min(255,(int)Math.ceil(4*(frame[4]+.125))),
+                Math.min(255,(int)Math.ceil(4*(frame[5]+.125))),0);
         var clock=sub(options,"texture_clock");
         int mode=List.of("loop","once","hold").indexOf(str(clock,"mode","loop"));
         double speed=get(clock,"speed",1),phase=get(clock,"start",0);
-        require(mode>=0 && phase>=0 && phase<=1 && speed*8==Math.rint(speed*8),"Texture clock");
+        require(Set.of("mode","speed","start").containsAll(clock.keySet()),"Unknown texture clock setting");
+        require(mode>=0 && speed>=0 && speed<=31.875 && phase>=0 && phase<=1 && speed*8==Math.rint(speed*8),"Texture clock");
         head[31]=rgb(lighting,128|mode,round(speed*8)); head[47]=round(phase*65535);
         for(int i=0;i<art.w.length;i++) if(art.book[i]>0) {
             int b=art.book[i]-1;
@@ -230,13 +310,16 @@ public final class RayTile {
         art.draw(image,artY);
         materials();
         style();
-        head[2]=rgb(5,art.partial?3:1,animations.size());
+        head[2]=rgb(5,(art.partial?2:0)|(stride==7?1:0),animations.size());
         head[3]=rgb(artY&255,artY>>8,uvShift);
-        head[9]=motion.groups.size()|7<<16;
+        head[9]=motion.groups.size()|(stride|motion.shift<<4)<<16;
         for(int i=0;i<2;i++) vector(head,21+2*i,(bounds[3*i]-motion.centre[0])*motion.unit,
             (bounds[3*i+1]-motion.centre[1])*motion.unit,(bounds[3*i+2]-motion.centre[2])*motion.unit,512);
         for(int i=0;i<52;i++) put(image,i,0,head[i]);
-        for(int i=0;i<tape.size;i++) put(image,i%width,2+i/width,tape.data[i]);
+        for(int i=0;i<tape.size;i++) {
+            if((i&8191)==0) motion.budget.check();
+            put(image,i%width,2+i/width,tape.data[i]);
+        }
         int[] magic={rgb(25,183,157),rgb(240,72,119),rgb(118,41,201),rgb(62,219,34)};
         for(int i=0;i<4;i++) {
             int x=(i%2)*(width-1),y=i/2*(height-1);
@@ -252,9 +335,11 @@ public final class RayTile {
             "needs_core_shader_for_world",!backend.equals("native"),"experimental",backend.equals("mesh"),
             "requires_subgroup",backend.equals("mesh"),"emissive_faces",!backend.equals("native"));
         var report=map("format",scene.format,"backend",backend,"capabilities",caps,"animations",animations,
-            "tile_version",5,"size",List.of(width,height),"input_cubes",geometry.size(),"primitives",geometry.size(),
-            "instances",motion.groups.size(),"bones",scene.bones.size(),"index_depth",List.of(motion.depth,depth),
-            "pose",map("samples",motion.samples,"max_error",motion.worst,"tolerance",motion.tolerance),
+            "tile_version",5,"size",List.of(width,height),"input_cubes",scene.boxes.size(),"input_triangles",scene.triangles.size(),"primitives",geometry.size(),
+            "instances",motion.groups.size(),"bones",scene.bones.size(),
+            "motion_groups",motion.groups.stream().map(g->map("driver",g.bone,
+                "bone",g.bone<0?"":scene.bones.get(g.bone).name(),"origin",values(g.origin))).toList(),"index_depth",List.of(motion.depth,depth),
+            "pose",map("samples",motion.stored,"evaluations",motion.samples,"max_error",motion.worst,"tolerance",motion.tolerance),
             "unit",motion.unit,"centre",values(motion.centre),"warnings",scene.warnings,
             "native_elements",backend.equals("native")?elements.size():0,"raster_faces",backend.equals("mesh")?elements.size():0);
         return Product.create(id,options,image,bounds,elements,report);

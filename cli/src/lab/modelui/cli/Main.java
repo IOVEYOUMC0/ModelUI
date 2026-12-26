@@ -64,7 +64,7 @@ public final class Main {
         if (output == null) output = project.resolve(command.equals("native")
                 ? "ModelUI-Native.zip" : "dist");
         if(cache!=null && !cache.isAbsolute()) cache=project.resolve(cache).normalize();
-        var options = new PackBuilder.Options(jobs, raySteps, Duration.ofSeconds(timeout), memory << 20, cache);
+        var options = new PackBuilder.Options(jobs, raySteps, Duration.ofSeconds(timeout), Math.multiplyExact(memory,1L << 20), cache);
         var started = System.nanoTime();
         // Interrupting the build thread reaches Budget.check in every model and sample loop.
         Thread buildThread = Thread.currentThread();

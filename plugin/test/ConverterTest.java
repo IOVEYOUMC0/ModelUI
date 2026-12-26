@@ -17,6 +17,7 @@ public final class ConverterTest {
         Path published = root.resolve("generated");
         try {
             checkFlight(root);
+            checkDisableDuringBuild(root);
             checkJavaBuild(root);
             Path first = root.resolve(".converter-first");
             artifacts(first, "first");
@@ -87,26 +88,33 @@ public final class ConverterTest {
             Files.writeString(abc, "abc");
             check(!ModelUIStorage.defer(abc), "small startup catalog");
             check(PackPublisher.hash(abc).hash().equals("a9993e364706816aba3e25717850c26c9cd0d89d"), "SHA-1 vector");
-            String fixture = System.getenv("MODELUI_TEST_BUILD");
-            if (fixture != null) {
-                var valid = ArtifactStore.validate(Path.of(fixture));
-                valid.checkUnchanged(Path.of(fixture));
-                check(valid.details().size() == valid.catalog().size(), "real Python receipt and archive");
-                for (String name : ArtifactStore.ARTIFACTS)
-                    Files.copy(Path.of(fixture, name), invalid.resolve(name), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                Files.copy(Path.of(fixture, "build.json"), invalid.resolve("build.json"));
-                Files.writeString(invalid.resolve("models.tsv"), "# stale", java.nio.file.StandardOpenOption.APPEND);
-                try {
-                    ArtifactStore.validate(invalid);
-                    check(false, "mixed generations accepted");
-                } catch (java.io.IOException expected) { ++checks; }
-            }
             ArtifactStore.deleteTree(invalid, root);
             check(Files.notExists(invalid), "failed staging cleanup");
         } finally {
             ArtifactStore.deleteTree(root, root.getParent());
         }
         System.out.println("Converter pipeline: " + checks + " checks");
+    }
+
+    private static void checkDisableDuringBuild(Path root) throws Exception {
+        Path stage=Files.createDirectory(root.resolve(".converter-active"));
+        var ready=new java.util.concurrent.CountDownLatch(1);
+        var finished=new java.util.concurrent.CountDownLatch(1);
+        var queue=new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        var converter=new ConverterService(root,queue::add);
+        converter.submit(stage,()->{
+            try {
+                Files.writeString(stage.resolve("partial"),"staging");
+                ready.countDown();
+                Thread.sleep(30000);
+                throw new AssertionError("Worker was not interrupted");
+            } finally { finished.countDown(); }
+        },r->{ throw new AssertionError("Callback after disable"); });
+        check(ready.await(5,java.util.concurrent.TimeUnit.SECONDS),"worker started");
+        converter.close();
+        check(finished.await(5,java.util.concurrent.TimeUnit.SECONDS),"worker interrupted");
+        for(int i=0;i<200 && Files.exists(stage);i++) Thread.sleep(10);
+        check(queue.isEmpty() && Files.notExists(stage),"active stage cleaned");
     }
 
     private static void checkFlight(Path root) throws Exception {
@@ -148,7 +156,20 @@ public final class ConverterTest {
                         staging, new lab.modelui.pack.PackBuilder.Options(1, 900,
                                 java.time.Duration.ofSeconds(90), 256L << 20, null), null);
                 check(result.models().size() == 3 && result.outfits() == 2, "embedded Java builder");
-                return ArtifactStore.validate(staging);
+                Path fixture = staging;
+                Path invalid = Files.createDirectory(root.resolve(".mixed-generation"));
+                var valid = ArtifactStore.validate(fixture);
+                valid.checkUnchanged(fixture);
+                check(valid.details().size() == valid.catalog().size(), "real Java receipt and archive");
+                for (String name : ArtifactStore.ARTIFACTS)
+                    Files.copy(fixture.resolve(name), invalid.resolve(name), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                Files.copy(fixture.resolve("build.json"), invalid.resolve("build.json"));
+                Files.writeString(invalid.resolve("models.tsv"), "# stale", java.nio.file.StandardOpenOption.APPEND);
+                try {
+                    ArtifactStore.validate(invalid);
+                    check(false, "mixed generations accepted");
+                } catch (java.io.IOException expected) { ++checks; }
+                return valid;
             }, delivered::set);
             Runnable callback = queue.poll(20, java.util.concurrent.TimeUnit.SECONDS);
             check(callback != null, "Java build callback scheduled");

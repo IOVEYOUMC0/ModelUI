@@ -19,6 +19,7 @@ final class Index {
     private double key(int id,int axis) { return boxes[id][axis]+boxes[id][axis+3]; }
     private void select(int l,int h,int m,int axis) {
         while(l<h) {
+            Budget.poll();
             int a=l,b=h;
             double pivot=key(order[(l+h)>>>1],axis);
             while(a<=b) {
@@ -31,6 +32,7 @@ final class Index {
         }
     }
     private int split(int begin,int end,double[] root,int first,int level) {
+        Budget.poll();
         depth=Math.max(depth,level);
         if(end-begin<=leaf) return (end-begin)<<16 | (leaf==1?order[begin]:first+begin);
         double widest=-1; int axis=0;

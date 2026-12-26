@@ -1,0 +1,44 @@
+name: ModelUI regression
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  java:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+      - run: ./gradlew check --no-daemon
+      - name: Exercise the packaged CLI, Composer, API and plugin
+        run: |
+          java -jar cli/build/libs/ModelUI-CLI.jar build --output build/ci --jobs 2 --cache build/ci-cache
+          java -jar cli/build/libs/ModelUI-CLI.jar check --output build/ci
+          java -jar composer/build/libs/ModelUI-Composer.jar standalone --module build/ci/ModelUI-Lab-module.zip --output build/standalone.zip
+          jar tf plugin/build/libs/ModelUILab.jar | grep -Fx plugin.yml
+          jar tf plugin/build/libs/ModelUILab.jar | grep -Fx lab/modelui/compiler/RayTile.class
+          jar tf api/build/libs/ModelUI-API.jar | grep -Fx lab/modelui/api/ModelDetails.class
+          javap -classpath api/build/libs/ModelUI-API.jar lab.modelui.api.ModelDetails
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Reference decoder regression (development only)
+        run: |
+          python -m pip install -r requirements.txt
+          python -m unittest discover -s tests -p test_ir.py
+          python -m unittest discover -s tests -p test_encode.py
+          python -m unittest discover -s tests -p test_flipbook.py
+          python tools/java_equivalence.py --java-dist build/ci --output build/equivalence.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ModelUI
+          path: |
+            cli/build/libs/ModelUI-CLI.jar
+            composer/build/libs/ModelUI-Composer.jar
+            api/build/libs/ModelUI-API.jar
+            plugin/build/libs/ModelUILab.jar
+            build/equivalence.json

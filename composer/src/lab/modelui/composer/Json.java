@@ -9,12 +9,19 @@ import java.util.Map;
 /** Just enough JSON for pack.mcmeta, adapters and reports. Keeps the order of keys. */
 public final class Json {
     private final String text;
-    private int at;
+    private int at,remaining;
+    private Runnable check;
 
     private Json(String text) { this.text = text; }
 
     public static Object parse(String text) {
+        return parse(text,()->{},Integer.MAX_VALUE);
+    }
+
+    public static Object parse(String text,Runnable check,int maxValues) {
         Json json = new Json(text.startsWith("\uFEFF") ? text.substring(1) : text);
+        json.check=check;
+        json.remaining=maxValues;
         Object value = json.value(0);
         json.space();
         if (json.at != json.text.length()) throw json.wrong();
@@ -44,6 +51,8 @@ public final class Json {
     }
 
     private Object value(int depth) {
+        if ((remaining & 1023)==0) check.run();
+        if (--remaining<0) throw new IllegalArgumentException("JSON value limit");
         if (depth > 200) throw wrong();
         space();
         if (at >= text.length()) throw wrong();
@@ -85,6 +94,7 @@ public final class Json {
         StringBuilder out = new StringBuilder();
         while (true) {
             if (at >= text.length()) throw wrong();
+            if ((at & 65535)==0) check.run();
             char c = text.charAt(at++);
             if (c == '"') return out.toString();
             if (c != '\\') { out.append(c); continue; }

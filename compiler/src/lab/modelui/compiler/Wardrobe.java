@@ -19,7 +19,7 @@ public final class Wardrobe {
 
     public static Result compile(Path project,String modelFile,Map<String,Object> manifest,Budget budget) throws IOException {
         var supported=Set.of("version","id","name","model","bind","attach","offset","scale","front",
-                "animation","animation_file","fps","geometry","texture");
+                "animation","animation_file","duration","fps","geometry","texture");
         require(supported.containsAll(manifest.keySet()),
                 "unknown wardrobe option " + manifest.keySet().stream().filter(k -> !supported.contains(k)).toList());
         require(integer(manifest.get("version"))==1,"wardrobe format version must be 1");
@@ -28,9 +28,10 @@ public final class Wardrobe {
         for(String key:List.of("animation","animation_file","duration","geometry","texture"))
             if(manifest.containsKey(key)) options.put(key,manifest.get(key));
         var inputs=new Inputs(project,budget);
+        budget.check(2L<<20);
         var scene=new ModelReader(inputs,inputs.local(project,modelFile),options).load();
-        require(!"static".equals(options.get("animation")) && !scene.clips.isEmpty(),
-                "wardrobe requires a named animation");
+        require(scene.triangles.isEmpty(),"Wardrobe cannot represent triangles");
+        require(scene.textures.stream().allMatch(t->t.frames()==1),"Wardrobe cannot preserve flipbooks");
         var clips=Animation.select(scene,options);
         var motion=clips.getFirst();
         require(scene.boxes.size()>=1 && scene.boxes.size()<=96,"wardrobe supports 1..96 cubes");
@@ -44,16 +45,18 @@ public final class Wardrobe {
         double fps=get(manifest,"fps",20), scale=get(manifest,"scale",1);
         double[] offset=xyz(manifest,"offset");
         require(fps>=1 && fps<=60 && scale>0 && scale<=64,"wardrobe fps or scale out of range");
+        require(Set.of("south","north").contains(str(manifest,"front","south")),"Invalid wardrobe front");
         boolean north="north".equals(str(manifest,"front","south"));
         int desired=motion.length==0?1:Math.max(2,round(motion.length*fps));
         int frames=Math.min(MAX_FRAMES,Math.min(desired,(capacity-start-1)/stride));
         require(frames >= (motion.length==0?1:2),"wardrobe animation exceeds tile capacity");
-        if(frames<desired) scene.warnings.add("Wardrobe animation sampled to "+frames+" frames");
+        require(frames==desired,"Requested wardrobe frame count "+desired+" exceeds tile capacity "+frames);
         var image=new BufferedImage(SIZE,SIZE,BufferedImage.TYPE_INT_ARGB);
         atlas.draw(image,tex0);
-        write(image,0,0x5dce9a); write(image,1,0xd3267b);
+        write(image,0,rgb(93,206,154)); write(image,1,rgb(211,38,123));
         int ticks=Math.max(round(100*motion.length),frames>1?1:0);
         write(image,2,rgb(1,n,tex0));
+        require(ticks<65536,"Wardrobe animation exceeds clock range");
         write(image,3,rgb(frames,ticks&255,ticks>>8));
         int[] counts=new int[BONES.size()], offsets=new int[BONES.size()];
         for(int b=0;b<BONES.size();b++) {
@@ -101,7 +104,12 @@ public final class Wardrobe {
                     h[col]=shown?g.half[col]*length:0;
                 }
                 for(int row=0;row<3;row++) c[row]=shown?g.centre[row]:0;
-                if(north) { c[0]=-c[0]; c[2]=-c[2]; a[0]=-a[0];a[2]=-a[2];a[8]=-a[8];a[10]=-a[10]; }
+                if(shown) require(Math.abs(TrackEncoder.det(a,0)-1)<1e-8,
+                    "Wardrobe pose contains shear or reflection at frame "+frame+", cube "+original);
+                if(north) {
+                    c[0]=-c[0]; c[2]=-c[2];
+                    for(int k=0;k<3;k++) { a[k]=-a[k]; a[k+8]=-a[k+8]; }
+                }
                 for(int k=0;k<3;k++) {
                     c[k]=c[k]*scale+offset[k];
                     h[k]=h[k]>0?Math.max(.003,h[k]*scale):0;
@@ -115,7 +123,7 @@ public final class Wardrobe {
                     visible=true;
                     var box=bounds[part];
                     for(int k=0;k<3;k++) {
-                        double reach=Math.abs(a[k])*h[0]+Math.abs(a[4+k])*h[1]+Math.abs(a[8+k])*h[2];
+                        double reach=Math.abs(a[4*k])*h[0]+Math.abs(a[4*k+1])*h[1]+Math.abs(a[4*k+2])*h[2];
                         box[k]=Math.min(box[k],c[k]-reach-.015); box[k+3]=Math.max(box[k+3],c[k]+reach+.015);
                     }
                 }
@@ -131,7 +139,7 @@ public final class Wardrobe {
             }
         }
         require(visible,"every wardrobe frame is invisible");
-        write(image,capacity-1,0x5dce9a);
+        write(image,capacity-1,rgb(93,206,154));
         var metadata=map("cubes",n,"frames",frames,"animation",motion.name,
                 "data_texels",start+stride*frames,"available_texels",capacity,"warnings",scene.warnings);
         var bindings=map();
@@ -156,10 +164,12 @@ public final class Wardrobe {
         for(int i=0;i<scene.bones.size();i++) {
             var bone=scene.bones.get(i);
             inherited[i]=targets.getOrDefault(i,bone.parent()<0?defaultName:inherited[bone.parent()]);
-            require(inherited[i]!=null,"visible cube is not bound to a wardrobe anchor");
         }
-        for(int i=0;i<scene.boxes.size();i++)
-            out[i]=BONES.indexOf(inherited[scene.boxes.get(i).bone()]);
+        for(int i=0;i<scene.boxes.size();i++) {
+            String name=inherited[scene.boxes.get(i).bone()];
+            require(name!=null,"visible cube is not bound to a wardrobe anchor");
+            out[i]=BONES.indexOf(name);
+        }
         return out;
     }
 
@@ -188,6 +198,8 @@ public final class Wardrobe {
                         int frameHeight=source.getHeight()/scene.textures.get(i).frames();
                         int w=Math.max(1,round(source.getWidth()*ratio(limit,source.getWidth(),frameHeight)));
                         int h=Math.max(1,round(frameHeight*ratio(limit,source.getWidth(),frameHeight)));
+                        if(w!=source.getWidth() || h!=frameHeight)
+                            scene.warnings.add("Wardrobe texture "+i+" resized to "+w+"x"+h);
                         for(int v=0;v<h;v++) for(int u=0;u<w;u++)
                             image.setRGB(x[i]+u,y[i]+v,source.getRGB(u*source.getWidth()/w,v*frameHeight/h));
                     }
@@ -230,7 +242,9 @@ public final class Wardrobe {
         image.setRGB(at%SIZE,at/SIZE,0xff000000|(word&255)<<16|(word&65280)|(word>>>16&255));
     }
     private static void vector(BufferedImage image,int at,double[] value,double ignored,double scale) {
-        for(int i=0;i<3;i++) write(image,at+i,word(value[i],scale));
+        int x=word(value[0],scale),y=word(value[1],scale),z=word(value[2],scale);
+        write(image,at,rgb(x>>8,y>>8,z>>8));
+        write(image,at+1,rgb(x&255,y&255,z&255));
     }
     private static void uv(BufferedImage image,int at,double u,double v) {
         int U=round(u*8),V=round(v*8);
@@ -248,6 +262,6 @@ public final class Wardrobe {
         double norm=Math.hypot(Math.hypot(q[0],q[1]),Math.hypot(q[2],q[3]));
         for(int k=0;k<3;k++) q[k]/=norm; q[3]/=norm;
         vector(image,at+0,new double[]{q[0],q[1],q[2]},0,32256);
-        int w=round(32768+q[3]*32256); write(image,at+3,rgb(w>>8,w&255,0));
+        int w=word(q[3],32256); write(image,at+2,rgb(w>>8,w&255,0));
     }
 }

@@ -14,8 +14,33 @@ final class MotionTable {
         final double[] restBounds=empty(),local=empty(),inverse=new double[12];
         double[] origin;
         Group(int bone) { this.bone=bone; }
-        void prepare(double[] bind) {
-            origin=mid(restBounds);
+        // Use Python's directional support points only to choose the quantization origin.
+        // All source corners still participate in reach, framing and BVH bounds.
+        private double[] quantizationOrigin() {
+            int count=parts.stream().mapToInt(Geometry::corners).sum();
+            if(count<=96) return mid(restBounds);
+            double[] points=new double[3*count],bounds=empty();
+            int p=0;
+            for(var part:parts) for(int k=0;k<part.corners();k++) for(int j=0;j<3;j++)
+                points[p++]=part.corner(j,k);
+            for(int k=0;k<400;k++) {
+                Budget.poll();
+                double z=1-2*(k+.5)/400,turn=(k+.5)*Math.PI*(3-Math.sqrt(5)),r=Math.sqrt(1-z*z);
+                double x=r*Math.cos(turn),y=r*Math.sin(turn),best=Double.NEGATIVE_INFINITY;
+                int at=0;
+                for(int i=0;i<points.length;i+=3) {
+                    double dot=points[i]*x+points[i+1]*y+points[i+2]*z;
+                    if(dot>best) { best=dot; at=i; }
+                }
+                for(int i=0;i<3;i++) {
+                    bounds[i]=Math.min(bounds[i],points[at+i]);
+                    bounds[i+3]=Math.max(bounds[i+3],points[at+i]);
+                }
+            }
+            return mid(bounds);
+        }
+        void prepare(double[] bind,boolean quantize) {
+            origin=quantize && bone>=0?quantizationOrigin():mid(restBounds);
             if(bone<0) return;
             int a=12*bone;
             for(int i=0;i<3;i++) for(int j=0;j<3;j++) {
@@ -25,13 +50,13 @@ final class MotionTable {
         }
     }
     final Scene scene;
-    final List<Group> groups;
+    List<Group> groups;
     final List<Animation> clips;
     final double[] bounds=empty(),centre;
     final double unit,tolerance,span;
     final Budget budget;
     final Animation.Pose pose;
-    final double[] scratch;
+    double[] scratch;
     int samples,depth;
     double worst;
     MotionTable(Scene scene,List<Geometry> geometry,Map<String,Object> options,Budget budget) {
@@ -49,33 +74,107 @@ final class MotionTable {
         }
         var byBone=new LinkedHashMap<Integer,Group>();
         for(var g:geometry) {
-            var set=byBone.computeIfAbsent(group[g.box.bone()],Group::new);
+            var set=byBone.computeIfAbsent(group[g.bone],Group::new);
             set.parts.add(g); union(set.restBounds,g.bounds);
         }
         groups=List.copyOf(byBone.values());
-        Animation.select(scene,map("animation","static")).getFirst().pose(scene,0,pose);
-        for(var g:groups) g.prepare(pose.matrix);
+        Animation.bind().pose(scene,0,pose);
+        double[] bind=pose.matrix.clone();
+        for(var g:groups) g.prepare(bind,false);
+        var sharing=new Sharing(groups.size());
         scratch=new double[groups.size()*13];
         for(var clip:clips) {
-            int n=(int)Math.ceil(clip.length*96);
-            require(n<=100000 && (long)n*scene.bones.size()<=8_000_000,"Animation sample budget exceeded");
-            for(int k=0;k<=n;k++) measure(clip,n==0?0:k*clip.length/n);
-            for(double key:clip.knots()) measure(clip,key);
+            var plan=plan(clip);
+            plans.put(clip,plan);
+            long total=(long)plan.windows*(plan.grid+1)+2L*plan.keys.length;
+            require(total<=300000 && total*scene.bones.size()<=8_000_000 &&
+                total*geometry.size()<=40_000_000,"Animation sample budget exceeded");
+            for(int w=0;w<plan.windows;w++)
+                for(double t:times(plan,w,clip.length)) {
+                    measure(clip,time(clip,plan,w,t));
+                    sharing.refine();
+                }
+            if(primary==null && Double.isFinite(bounds[0])) {
+                primary=clip;
+                union(frameBounds,bounds);
+            }
         }
+        sharing.merge(bind);
         require(Double.isFinite(bounds[0]),"No visible geometry");
         centre=mid(bounds);
         double reach=Math.max(.001,extent(bounds));
         for(Group g:groups) {
-            if(g.bone<0) g.origin=centre;
+            if(g.bone<0) {
+                g.origin=centre;
+                for(int j=0;j<6;j++) reach=Math.max(reach,Math.abs(g.restBounds[j]-centre[j%3]));
+            }
+            for(int j=0;j<6;j++) reach=Math.max(reach,60./63.5*Math.abs(g.restBounds[j]-g.origin[j%3]));
             reach=Math.max(reach,extent(g.restBounds));
             for(var part:g.parts) for(double h:part.half) reach=Math.max(reach,h);
         }
         unit=60/reach;
     }
+    // Refine equivalence classes for every sampled bind-relative transform. Compare all
+    // components and visibility after hash lookup, including the identity (static) class.
+    private final class Sharing {
+        final int n;
+        final int[] owner,next,table,chain;
+        final double[] data;
+        boolean unique;
+        Sharing(int count) {
+            n=count+1;
+            owner=new int[n]; next=new int[n]; chain=new int[n];
+            table=new int[Integer.highestOneBit(n)*4];
+            data=new double[13*n];
+            data[0]=data[5]=data[10]=data[12]=1;
+        }
+        void refine() {
+            if(unique) return;
+            Arrays.fill(table,-1);
+            int classes=0;
+            for(int i=0;i<n;i++) {
+                int at=13*i;
+                if(i>0) {
+                    System.arraycopy(scratch,at-13,data,at,13);
+                    double[] origin=groups.get(i-1).origin;
+                    for(int r=0;r<3;r++) for(int j=0;j<3;j++)
+                        data[at+4*r+3]-=data[at+4*r+j]*origin[j];
+                }
+                int hash=owner[i];
+                for(int j=at;j<at+13;j++) hash=31*hash+Double.hashCode(data[j]+0.);
+                int slot=(hash^(hash>>>16))&(table.length-1);
+                int match=table[slot];
+                while(match>=0) {
+                    if(owner[i]==owner[match] && Arrays.equals(data,at,at+13,data,13*match,13*match+13)) break;
+                    match=chain[match];
+                }
+                if(match<0) {
+                    next[i]=i;
+                    chain[i]=table[slot];
+                    table[slot]=i;
+                    classes++;
+                } else next[i]=match;
+            }
+            System.arraycopy(next,0,owner,0,n);
+            unique=classes==n;
+        }
+        void merge(double[] bind) {
+            var shared=new LinkedHashMap<Integer,Group>();
+            for(int i=1;i<n;i++) {
+                var old=groups.get(i-1);
+                int bone=owner[i]==0?-1:groups.get(owner[i]-1).bone;
+                Group g=shared.computeIfAbsent(bone,Group::new);
+                g.parts.addAll(old.parts); union(g.restBounds,old.restBounds);
+            }
+            groups=List.copyOf(shared.values());
+            for(var g:groups) g.prepare(bind,true);
+            scratch=new double[13*groups.size()];
+        }
+    }
     private void evaluate(Animation clip,double t,double[] dst,int k) {
         budget.check();
         clip.pose(scene,t,pose);
-        samples++;
+        require(++samples<=1800000 && (long)samples*scene.bones.size()<=48_000_000,"Total pose budget exceeded");
         for(Group g:groups) {
             if(g.bone<0) {
                 dst[k]=dst[k+5]=dst[k+10]=1;
@@ -89,9 +188,22 @@ final class MotionTable {
         evaluate(clip,t,scratch,0);
         for(int k=0;k<scratch.length;k+=13) {
             if(scratch[k+12]==0) continue;
+            for(int i=0;i<12;i++) if(i%4!=3) {
+                while(Math.abs(scratch[k+i])>7.99*(1<<shift)) {
+                    require(++shift<=6,"Animation scale overflow");
+                }
+            }
             Group g=groups.get(k/13);
             for(var part:g.parts) for(int i=0;i<3;i++) {
                 int r=k+4*i;
+                if(part.triangle()) {
+                    for(double[] p:part.vertices) {
+                        double x=scratch[r+3];
+                        for(int j=0;j<3;j++) x+=scratch[r+j]*(p[j]-g.origin[j]);
+                        bounds[i]=Math.min(bounds[i],x); bounds[i+3]=Math.max(bounds[i+3],x);
+                    }
+                    continue;
+                }
                 double centre=scratch[r+3],half=0;
                 for(int j=0;j<3;j++) {
                     centre+=scratch[r+j]*(part.centre[j]-g.origin[j]);
@@ -110,103 +222,118 @@ final class MotionTable {
             range[i+3]=Math.ceil(range[i+3]*512)/512;
         }
     }
-    private double error(double[] grid,int g,int n,int count) {
-        double max=0;
-        double radius=extent(groups.get(g).restBounds);
-        int stride=scratch.length, step=n/count;
-        for(int i=0;i<n;i++) {
-            int a=(i/step)*step*stride+13*g, b=a+step*stride, here=i*stride+13*g;
-            double f=(double)(i%step)/step;
-            if(grid[here+12]!=grid[a+12]) return Double.POSITIVE_INFINITY;
-            if(grid[a+12]==0) continue;
-            if(grid[b+12]==0) f=0;
-            for(int j=0;j<12;j+=4) {
-                double delta=0;
-                for(int k=j;k<j+4;k++) delta+=Math.abs(grid[here+k]-grid[a+k]-(grid[b+k]-grid[a+k])*f)*(k==j+3?1:radius);
-                max=Math.max(max,delta*unit);
-            }
-        }
-        return max;
-    }
-    private void track(Tape tape,int entry,double[] grid,int g,int n,double[] range,
-                       Animation clip,double windowStart,double sampleStep) {
-        var group=groups.get(g);
-        int stride=scratch.length;
-        // Sample at the oracle rate. The shader interpolates rigid tracks by unit quaternion
-        // slerp and affine tracks by matrices, so comparing matrix entries at a coarse grid
-        // cannot bound the pose seen by the GPU. Dense samples preserve the measured bound;
-        // the stronger reduction algorithm can be added later without changing this contract.
-        int count=n;
-        double residual=0;
-        int start=tape.alloc((count+1)*8);
-        tape.data[entry]=start;
-        tape.data[entry+1]=count|(2<<12);
-        for(int i=0;i<=count;i++) {
-            int k=i*(n/count)*stride+g*13,at=start+8*i;
-            if(grid[k+12]==0) { tape.data[at]=0xffffff; continue; }
-            Tape.vector(tape.data,at,(grid[k+3]-centre[0])*unit,(grid[k+7]-centre[1])*unit,(grid[k+11]-centre[2])*unit,512);
-            double bound=0;
-            for(int r=0;r<3;r++) {
-                int p=k+4*r;
-                Tape.vector(tape.data,at+2+2*r,grid[p],grid[p+1],grid[p+2],4096);
-                if(r==2) tape.data[at+7]&=~1;
-                double lo=(grid[p+3]-centre[r])*unit,hi=lo,quant=1./1024;
-                for(int j=0;j<3;j++) {
-                    double x=grid[p+j],s=j==2 && r==2?2048:4096;
-                    double quantized=j==2 && r==2?Math.floor(Math.rint(x*4096)/2)/2048:Math.rint(x*s)/s;
-                    quant+=Math.abs(x-quantized)*Math.max(-group.local[j],group.local[j+3]);
-                    double a=x*group.local[j],b=x*group.local[3+j];
-                    lo+=Math.min(a,b); hi+=Math.max(a,b);
+    private record Plan(int windows,int grid,double[] keys) {}
+    private final Map<Animation,Plan> plans=new IdentityHashMap<>();
+    private Plan plan(Animation clip) {
+        if(clip.length==0) return new Plan(1,2,new double[0]);
+        double[] keys=clip.knots(),jumps=clip.jumps();
+        int want=Math.max(1,round(clip.length/span));
+        require(keys.length<=20000 && want<=1024,"Animation window or key budget exceeded");
+        // Align discontinuities to window boundaries, so both sides have independent poses.
+        int windows=want;
+        if(jumps.length>0) {
+            double best=Double.POSITIVE_INFINITY;
+            for(int w=1;w<=1024;w++) {
+                budget.check();
+                boolean fits=true;
+                for(double t:jumps) {
+                    double x=t*w/clip.length;
+                    if(Math.abs(x-Math.rint(x))>1e-8) { fits=false; break; }
                 }
-                bound=Math.max(bound,quant);
-                range[r]=Math.min(range[r],lo-quant-.01);
-                range[r+3]=Math.max(range[r+3],hi+quant+.01);
+                if(fits && Math.abs(w-want)<best) { windows=w; best=Math.abs(w-want); }
             }
-            worst=Math.max(worst,residual+bound);
-            if(i<count && grid[k+n/count*stride+12]==0) tape.data[at+7]|=1;
-        }
-        // Measure interpolation halfway between the samples the shader actually receives.
-        // The old dense-grid-only value described quantization while reporting it as pose error.
-        for(int i=0;i<count;i++) {
-            evaluate(clip,windowStart+(i+.5)*sampleStep,scratch,0);
-            int a=i*stride+g*13,b=a+stride,t=g*13;
-            // At the midpoint the shader keeps the first sample's visibility (including a held
-            // visible->hidden boundary). Compare that directly with the source state.
-            boolean sampledVisible=grid[a+12]!=0,trueVisible=scratch[t+12]!=0;
-            if(sampledVisible!=trueVisible) { worst=Math.max(worst,1.0); continue; }
-            if(!trueVisible) continue;
-            double error=0;
-            for(int r=0;r<3;r++) {
-                double translate=Math.abs(scratch[t+4*r+3]-(grid[a+4*r+3]+grid[b+4*r+3])*.5);
-                error+=translate*unit;
-                for(int j=0;j<3;j++) {
-                    double interpolated=(grid[a+4*r+j]+grid[b+4*r+j])*.5;
-                    error+=Math.abs(scratch[t+4*r+j]-interpolated)*Math.max(
-                            Math.abs(group.local[j]),Math.abs(group.local[j+3]));
+            require(Double.isFinite(best),"Step time cannot be aligned to 1024 windows: "+clip.name);
+        } else if(keys.length>2) {
+            for(int w=Math.max(1,(int)Math.ceil(want/1.8));w<want;w++) {
+                if((keys.length-1)%w!=0) continue;
+                int density=(int)Math.ceil(clip.length/w*96);
+                int n=density<=24?24:density<=48?48:120;
+                boolean aligned=true;
+                for(double t:keys) {
+                    double x=t*w*n/clip.length;
+                    if(Math.abs(x-Math.rint(x))>.002) { aligned=false; break; }
                 }
+                if(aligned) { windows=w; break; }
             }
-            worst=Math.max(worst,error);
         }
+        int grid=48;
+        while(grid<clip.length/windows*256) grid*=2;
+        if(keys.length>2) {
+            // Preserve the authored sample cadence (e.g. 24 Hz) as an exact divisor.
+            int cadence=Math.max(1,round((keys.length-1.)/windows));
+            if(cadence<=grid/2) grid=2*cadence*((grid+2*cadence-1)/(2*cadence));
+        }
+        return new Plan(windows,grid,keys);
     }
+    private double[] times(Plan plan,int w,double length) {
+        int n=plan.grid;
+        if(length==0) return new double[]{0,.5,1};
+        var extra=new ArrayList<Double>();
+        for(double t:plan.keys) {
+            double x=t*plan.windows/length-w;
+            if(x>0 && x<=1) {
+                extra.add(x);
+                extra.add(Math.max(0,x-1e-8));
+            }
+        }
+        double[] times=new double[n+1+extra.size()];
+        for(int k=0;k<=n;k++) times[k]=(double)k/n;
+        for(int k=0;k<extra.size();k++) times[n+1+k]=extra.get(k);
+        return times;
+    }
+    private static double time(Animation clip,Plan plan,int w,double x) {
+        double t=clip.length*(w+x)/plan.windows;
+        return x==1 && w+1<plan.windows?Math.nextDown(t):t;
+    }
+    double[] frame(double pitch,double yaw,boolean spin) {
+        double[] origin=mid(frameBounds);
+        double radius=0,rise=0,across=0,along=0;
+        double c=Math.cos(pitch),s=Math.sin(pitch),cy=Math.cos(yaw),sy=Math.sin(yaw);
+        Plan plan=plans.get(primary);
+        double[] v=new double[3],q=new double[3];
+        for(int w=0;w<plan.windows;w++) for(double t:times(plan,w,primary.length)) {
+            evaluate(primary,time(primary,plan,w,t),scratch,0);
+            int k=0;
+            for(Group g:groups) {
+                if(scratch[k+12]!=0) for(var part:g.parts) for(int b=0;b<part.corners();b++) {
+                    for(int j=0;j<3;j++) v[j]=part.corner(j,b)-g.origin[j];
+                    for(int j=0;j<3;j++) q[j]=Affine.dot(scratch,k+4*j,v)-origin[j];
+                    double r=Math.hypot(q[0],q[2]);
+                    radius=Math.max(radius,r);
+                    rise=Math.max(rise,Math.abs(q[1])*c+Math.abs(s)*r);
+                    across=Math.max(across,Math.abs(q[0]*cy-q[2]*sy));
+                    along=Math.max(along,Math.abs(q[1]*c-(q[0]*sy+q[2]*cy)*s));
+                }
+                k+=13;
+            }
+        }
+        double fit=Math.min(37/Math.max(.001,radius),31/Math.max(.001,rise));
+        return new double[]{(origin[0]-centre[0])*unit,(origin[1]-centre[1])*unit,(origin[2]-centre[2])*unit,
+            fit/unit,Math.min(37,(spin?radius:across)*fit),Math.min(31,(spin?rise:along)*fit)};
+    }
+    int shift,stored;
+    private Animation primary;
+    private final double[] frameBounds=empty();
     List<Object> write(Tape tape,int table) {
         var reports=new ArrayList<Object>();
+        var encoder=new TrackEncoder(this,tape);
         for(var clip:clips) {
-            int windows=Math.max(1,(int)Math.ceil(clip.length/span));
+            var plan=plans.get(clip);
+            int windows=plan.windows;
             require(windows<=1024,"Too many animation windows");
             int stride=2+2*groups.size(),dir=tape.alloc(windows*stride);
             double[][] ranges=new double[groups.size()][];
             for(int g=0;g<groups.size();g++) ranges[g]=groups.get(g).bone<0?groups.get(g).local.clone():empty();
-            int n=1;
-            while(n<clip.length/windows*128) n*=2;
-            budget.check((long)(n+1)*scratch.length*8+16L*1024*1024);
-            double[] grid=new double[(n+1)*scratch.length];
             for(int w=0;w<windows;w++) {
-                for(int k=0;k<=n;k++) evaluate(clip,clip.length*(w+(double)k/n)/windows,grid,k*scratch.length);
-                double windowStart=clip.length*(double)w/windows;
+                double[] times=times(plan,w,clip.length);
+                long size=(long)times.length*scratch.length;
+                budget.check(size*8+plan.grid*160L+8L*1024*1024);
+                var grid=new double[Math.toIntExact(size)];
+                for(int k=0;k<times.length;k++) evaluate(clip,time(clip,plan,w,times[k]),grid,k*scratch.length);
                 for(int g=0;g<groups.size();g++) if(groups.get(g).bone>=0)
-                    track(tape,dir+w*stride+2+g*2,grid,g,n,ranges[g],clip,windowStart,
-                            clip.length/windows/n);
+                    encoder.fit(dir+w*stride+2+g*2,grid,g,plan.grid,times,ranges[g]);
             }
+            stored=encoder.stored;
             double[] box=empty();
             for(var r:ranges) {
                 if(!Double.isFinite(r[0])) Arrays.fill(r,0);

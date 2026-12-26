@@ -42,72 +42,27 @@ the existing install, backup and rollback path.
 
 ## Current coverage
 
-Implemented and used by the production path:
+The [coverage matrix](JAVA_COMPILER.md) and [measurements](compiler/RESULTS.md) document the migration against `e918e176`. See the [decoded comparison](compiler/equivalence.json) and [per-run benchmarks](compiler/benchmark.json) for machine-readable results.
 
-- Blockbench 4.x/5.x, Bedrock `.geo.json`, box and per-face UV, and legacy `courier.json`.
-- Bone hierarchy, pivot, affine cube transforms, per-face materials, transparency and emissive markers.
-- Compile-time parameters and a validated Molang subset including `q.anim_time`, `q.life_time`, arithmetic and
-  common trigonometry.
-- Linear and Catmull-Rom transforms, visibility steps and GeckoLib/Bedrock sidecars. Unsupported expressions,
-  transform steps, easing modes, animation spaces and elements fail with a diagnostic.
-- Version 5 Ray tiles, fixed-point geometry, two-level BVH, rigid motion groups, clipped windows and measured
-  animation error.
-- Static Native vanilla elements without core-shader recovery requirements.
-- Static experimental Mesh descriptors and vertex records.
-- Wardrobe 256×256 atlases, bindings, sampled poses, provider fonts and catalog records.
-- Pack/module ZIPs, PNG, item/model JSON, catalog/report/receipt, strict artifact validation and existing
-  Shader Composer integration.
-- Bounded parallel work, cooperative cancellation, timeout and estimated working-set budgets, content cache,
-  and rebuilds restricted to changed models.
+| Reference | Java implementation | Remaining limits |
+|---|---|---|
+| Blockbench and Bedrock | Cubes, pivots, rotations, box and face UV, rigid triangles, quad triangulation, relative armature bones, locators | Bake IK and blended skinning first. Unsupported Bedrock meshes and material instances fail |
+| Animation | Linear, step, pre/post, Catmull-Rom, Bezier, global rotation, quaternion interpolation, visibility and layers | Jumps must align to a representable window. Arbitrary procedural extrema are unverified |
+| GeckoLib and Molang | Sidecars, destination easing, clocks, bounded assignments, compile-time parameters, arithmetic, logic, conditionals and easing functions | No dynamic entity state, random functions or null coalescing |
+| Materials and composition | Cropped artwork, shared textures and face data, vertical flipbooks, independent clocks, uniform-scale attachments | Up to three books of 255 frames. Interpolated textures and nonuniform attachment scale fail |
+| Wardrobe | Body bindings, packed fixed-point poses, per-frame bounds and orientation | Cube geometry only, 96 cubes and 120 frames at most. Shear and reflection fail |
+| Ray | Primary v5 GPU backend. Static and moving groups, adaptive rigid and affine tracks, shared records, conservative clip trees | Retains internal faces. Layout and acceleration structure can differ from Python |
+| Mesh | Experimental static raster descriptors with triangle support | Requires appropriate shader and subgroup support |
+| Native | Static vanilla world geometry without a core shader override | No triangles, animation or emissive materials |
 
-Still requiring migration for full Python parity:
-
-- Triangle meshes, skinning and every attachment/advanced animation semantic.
-- Python-level trajectory pruning, extreme sampling and all discontinuity optimisations. Java currently uses
-  denser uniform window samples, so pose error is bounded but tiles can be larger.
-- Mesh triangles and complex geometry; dynamic Mesh/Native scheduling is not in the production path.
-- All flipbook timing and texture-cropping optimisations.
-- Byte-for-byte or pixel-for-pixel equality for every framing and degenerate geometry case.
-
-The Java readers reject constructs that have not been migrated. They never silently substitute a built-in
-model or report an invalid staging directory as a successful build. Python remains the reference implementation
-until IR, pose, decoded protocol and GPU comparisons pass for each case.
+The fitter checks decoded poses at dense sample times, authored knots, left limits and selected analytic extrema. Its default maximum displacement is 0.05 data units at the checked points. Finite sampling cannot guarantee a continuous error bound for arbitrary expressions.
 
 ## Transactions and threads
 
-`PackBuilder` touches filesystem outputs only. Paper's `ConverterService` runs it on one background executor.
-The server thread handles only completion callbacks, directory exchange and runtime snapshot publication.
-Disabling the plugin interrupts work, drops pending callbacks and cleans staging. Installation rollback remains
-owned by `ArtifactStore`.
+Paper queues one conversion or reload at a time. Worker threads handle building, compression and file validation. The main thread handles the callback, file stamp check and publication. Cancellation is cooperative. Shutdown suppresses pending callbacks and cleans staging after workers exit. Time spent in blocking operations and GC can exceed the deadline.
 
-Cache keys include compiler version, model options, digests of consumed model/texture/animation inputs and
-protocol options. Cache reads require the exact entry set and a decodable image. ZIP timestamps and entry order
-are fixed; cold and cache-hit builds produce identical artifacts.
+The build divides an estimated memory budget between at most 16 model workers. Admission checks cover file sizes, image dimensions before decoding, model complexity and sample counts. This does not isolate the server heap. Cache keys include compiler and protocol versions, Minecraft target, options, backend, ray steps and dependency hashes including absent sidecars. Entries are checksum-checked and replaced under a file lock. Limits are 24 MiB per entry, 256 MiB total, 512 entries and 30 days of inactivity. Cache hits still read inputs and rebuild clothing and packs.
 
 ## Regression checks
 
-The repository uses standalone Java `main` tests:
-
-```powershell
-.\gradlew.bat check -PpaperLibs=build/paper-libs
-```
-
-`CompilerTest` covers model readers, three backends, animation error and cancellation. `PackTest` covers
-cold/warm byte identity, changed-model-only rebuilds, timeout cleanup and Native/Mesh output. Plugin tests retain
-resource-pack delivery, installation rollback, public API and converter-flight coverage. The optional Python
-reference comparison is:
-
-```powershell
-python -X utf8 tools/java_equivalence.py --java-dist dist --python-pack ModelUI-Lab.zip --gpu
-```
-
-## Current measured baseline
-
-On 2026-12-26 under Windows and JDK 25.0.3, a cold build of the three bundled models and two wardrobe sets
-measured 2,134 ms end-to-end in Python and 701 ms in Java. The Python pack/module were 100,264 and 109,611
-bytes; Java produced 135,233 and 144,850 bytes. Java's denser uniform tracks produced 79/389/142-pixel-high
-tiles versus Python's 46/79/77.
-
-Java is faster on this baseline but currently consumes more pack space. Reference ray sampling differed by
-1.86%, 1.37% and 0.74% for the three models. Off-screen GPU images have close visual composition, not pixel
-identity. Trajectory pruning remains necessary before treating the Java size as final.
+Run `./gradlew check` with JDK 25 and public Maven repositories. Jupiter discovers regular tests and the standalone test launcher finds compiled test mains. The workflow also exercises the packaged CLI, Composer, plugin and API, then runs the Python reference and CPU differential checks. The optional desktop GL comparison needs local game assets and a compatible LWJGL runtime. No live Minecraft or Paper performance test was run.

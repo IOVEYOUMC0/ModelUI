@@ -56,7 +56,11 @@ public final class Data {
             return copy;
         }
         if(o instanceof List<?> l) return l.stream().map(Data::stable).toList();
-        if(o instanceof Double d) require(Double.isFinite(d),"Non-finite JSON value");
+        if(o instanceof Double d) {
+            require(Double.isFinite(d),"Non-finite JSON value");
+            // Match the decimal spelling after a cache round trip, including signed zero.
+            return java.math.BigDecimal.valueOf(d);
+        }
         return o;
     }
 }

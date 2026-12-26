@@ -18,7 +18,9 @@ public final class PackTest {
         Path cache=work.resolve("cache");
         var options=new PackBuilder.Options(2,900,Duration.ofSeconds(90),256L<<20,cache);
         var cold=PackBuilder.build(project,work.resolve("cold"),options,null);
-        var warm=PackBuilder.build(project,work.resolve("warm"),options,null);
+        var warm=PackBuilder.build(project,work.resolve("warm"),
+            new PackBuilder.Options(1,900,Duration.ofSeconds(90),256L<<20,cache),null);
+        require(Files.mismatch(work.resolve("cold/build.json"),work.resolve("warm/build.json"))==-1,"receipt changed");
         require(cold.models().size()==3 && cold.outfits()==2 && cold.cacheHits()==0,"cold build");
         require(warm.cacheHits()==3,"warm cache");
         for(String name:PackBuilder.ARTIFACTS)

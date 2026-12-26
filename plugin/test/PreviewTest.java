@@ -119,14 +119,18 @@ public final class PreviewTest {
         return named;
     }
 
-    // Keeps the table above equal to the space font of make_pack.py.
+    // Read the actual production font, even in a checkout with no generated packs.
     private static void steps() throws Exception {
-        Path source = Path.of("../pack/make_pack.py");
-        if (Files.notExists(source)) return;
-        var found = new java.util.TreeMap<Integer, Integer>();
-        var entry = java.util.regex.Pattern.compile("\"\\\\u(e1[01][0-9a-f])\": (-?\\d+)").matcher(Files.readString(source));
-        while (entry.find()) found.putIfAbsent(Integer.parseInt(entry.group(1), 16), Integer.parseInt(entry.group(2)));
-        check(found.equals(new java.util.TreeMap<>(STEPS)), "space font of the pack " + found);
+        try(var input=PreviewTest.class.getResourceAsStream("/modelui/controls/space.json")) {
+            var json=lab.modelui.composer.Json.parse(new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+            var providers=lab.modelui.compiler.Data.rows(lab.modelui.compiler.Data.obj(json),"providers");
+            var found=new java.util.TreeMap<Integer,Integer>();
+            lab.modelui.compiler.Data.sub(lab.modelui.compiler.Data.obj(providers.getFirst()),"advances").forEach((key,v)->{
+                int code=key.codePointAt(0);
+                if(code>=0xe100 && code<0xe120) found.put(code,((Number)v).intValue());
+            });
+            check(found.equals(STEPS),"space font of the pack "+found);
+        }
     }
 
     private static void clean(Layout page, String label) {

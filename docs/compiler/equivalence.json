@@ -1,0 +1,225 @@
+{
+  "models": {
+    "courier": {
+      "baselineVsPythonOnSameRays": {
+        "javaOnly": 0,
+        "pythonOnly": 0,
+        "both": 1480,
+        "colourOrGlow": 25
+      },
+      "maxPoseDataUnits": 0.040194033391027825,
+      "size": [
+        64,
+        31
+      ],
+      "pythonSize": [
+        64,
+        46
+      ],
+      "primitives": 68,
+      "instances": 3,
+      "checkedPoses": 19,
+      "maxCornerDataUnits": 0.0454399954682323,
+      "unitDelta": 7.904787935331115e-13,
+      "centreDelta": 0.0,
+      "rays": {
+        "both": 1480,
+        "sourceOnly": 0,
+        "javaOnly": 0,
+        "colourOrGlow": 46,
+        "coplanar": 41,
+        "depthOutsideTolerance": 3,
+        "sameDepthOutlierInPython": 3,
+        "depthOnDifferentPrimitive": 3,
+        "differentPrimitive": 46,
+        "samePrimitiveDifferentNormal": 0,
+        "sameSurfaceColour": 0,
+        "javaVsPythonBlend": 0,
+        "pythonTileOnly": 0,
+        "javaVsPythonOnly": 0,
+        "javaVsPythonColour": 0,
+        "javaVsPythonDepth": 0,
+        "javaVsPythonNormal": 0,
+        "maxDecodedDepthDelta": 0.01608719394167725
+      },
+      "ratio": 0.031081081081081083,
+      "reportError": 0.04940836650649969
+    },
+    "manta": {
+      "baselineVsPythonOnSameRays": {
+        "javaOnly": 0,
+        "pythonOnly": 0,
+        "both": 868,
+        "colourOrGlow": 19
+      },
+      "maxPoseDataUnits": 0.04936400188598727,
+      "size": [
+        64,
+        75
+      ],
+      "pythonSize": [
+        64,
+        79
+      ],
+      "primitives": 34,
+      "instances": 10,
+      "checkedPoses": 51,
+      "maxCornerDataUnits": 0.05089477964376954,
+      "unitDelta": 8.881784197001252e-16,
+      "centreDelta": 7.105427357601002e-15,
+      "rays": {
+        "both": 868,
+        "sourceOnly": 0,
+        "javaOnly": 0,
+        "colourOrGlow": 5,
+        "coplanar": 0,
+        "depthOutsideTolerance": 0,
+        "sameDepthOutlierInPython": 0,
+        "depthOnDifferentPrimitive": 0,
+        "differentPrimitive": 0,
+        "samePrimitiveDifferentNormal": 4,
+        "sameSurfaceColour": 1,
+        "javaVsPythonBlend": 0,
+        "pythonTileOnly": 0,
+        "javaVsPythonOnly": 0,
+        "javaVsPythonColour": 0,
+        "javaVsPythonDepth": 0,
+        "javaVsPythonNormal": 0,
+        "maxDecodedDepthDelta": 2.6834923869217207e-13
+      },
+      "ratio": 0.00576036866359447,
+      "reportError": 0.04936400188595617
+    },
+    "lantern": {
+      "baselineVsPythonOnSameRays": {
+        "javaOnly": 0,
+        "pythonOnly": 0,
+        "both": 1061,
+        "colourOrGlow": 7
+      },
+      "maxPoseDataUnits": 0.0144782906699206,
+      "size": [
+        64,
+        75
+      ],
+      "pythonSize": [
+        64,
+        77
+      ],
+      "primitives": 38,
+      "instances": 3,
+      "checkedPoses": 51,
+      "maxCornerDataUnits": 0.01579913865158744,
+      "unitDelta": 0.0,
+      "centreDelta": 0.0,
+      "rays": {
+        "both": 1061,
+        "sourceOnly": 0,
+        "javaOnly": 0,
+        "colourOrGlow": 3,
+        "coplanar": 0,
+        "depthOutsideTolerance": 0,
+        "sameDepthOutlierInPython": 0,
+        "depthOnDifferentPrimitive": 0,
+        "differentPrimitive": 0,
+        "samePrimitiveDifferentNormal": 0,
+        "sameSurfaceColour": 3,
+        "javaVsPythonBlend": 0,
+        "pythonTileOnly": 0,
+        "javaVsPythonOnly": 0,
+        "javaVsPythonColour": 0,
+        "javaVsPythonDepth": 0,
+        "javaVsPythonNormal": 0,
+        "maxDecodedDepthDelta": 1.117080154147558e-13
+      },
+      "ratio": 0.002827521206409048,
+      "reportError": 0.01447829068341967
+    }
+  },
+  "outfits": {
+    "aurora": {
+      "checkedFrames": 40,
+      "cubes": 37,
+      "differentTexels": 0,
+      "headerOrMaterial": 0,
+      "differentFrames": 0,
+      "artOrPadding": 0
+    },
+    "sunwing": {
+      "checkedFrames": 48,
+      "cubes": 34,
+      "differentTexels": 0,
+      "headerOrMaterial": 0,
+      "differentFrames": 0,
+      "artOrPadding": 0
+    }
+  },
+  "gpu": {
+    "renderer": "desktop OpenGL offscreen",
+    "width": 480,
+    "height": 270,
+    "rows": {
+      "courier@0": {
+        "differentPixels": 4,
+        "maximumChannelDelta": 206
+      },
+      "courier@0.58": {
+        "differentPixels": 13,
+        "maximumChannelDelta": 213
+      },
+      "courier@1.73": {
+        "differentPixels": 12,
+        "maximumChannelDelta": 198
+      },
+      "manta@0": {
+        "differentPixels": 0,
+        "maximumChannelDelta": 0
+      },
+      "manta@0.58": {
+        "differentPixels": 2,
+        "maximumChannelDelta": 136
+      },
+      "manta@1.73": {
+        "differentPixels": 1,
+        "maximumChannelDelta": 104
+      },
+      "lantern@0": {
+        "differentPixels": 4,
+        "maximumChannelDelta": 195
+      },
+      "lantern@0.58": {
+        "differentPixels": 6,
+        "maximumChannelDelta": 237
+      },
+      "lantern@1.73": {
+        "differentPixels": 2,
+        "maximumChannelDelta": 170
+      },
+      "aurora@0": {
+        "differentPixels": 0,
+        "maximumChannelDelta": 0
+      },
+      "aurora@0.58": {
+        "differentPixels": 0,
+        "maximumChannelDelta": 0
+      },
+      "aurora@1.73": {
+        "differentPixels": 0,
+        "maximumChannelDelta": 0
+      },
+      "sunwing@0": {
+        "differentPixels": 0,
+        "maximumChannelDelta": 0
+      },
+      "sunwing@0.58": {
+        "differentPixels": 0,
+        "maximumChannelDelta": 0
+      },
+      "sunwing@1.73": {
+        "differentPixels": 0,
+        "maximumChannelDelta": 0
+      }
+    },
+    "note": "Offscreen readback measures differences instead of claiming pixel identity."
+  }
+}

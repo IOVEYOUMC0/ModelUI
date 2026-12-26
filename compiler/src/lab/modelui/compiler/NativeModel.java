@@ -9,6 +9,8 @@ import static lab.modelui.compiler.Data.*;
 public final class NativeModel {
     private NativeModel() {}
     static void validate(Scene scene,Map<String,Object> options) {
+        require(scene.triangles.isEmpty(),"Native cannot represent triangles");
+        require(!flag(sub(options,"world"),"stretch",false),"Native cannot stretch");
         require(Animation.select(scene,options).stream().allMatch(a->a.length==0 && a.name.equals("static")),
             "Native requires a static pose");
         require(scene.textures.stream().allMatch(t->t.frames()==1) && scene.boxes.stream().noneMatch(Scene.Box::glow),
@@ -18,6 +20,7 @@ public final class NativeModel {
     }
     public static Product compile(String id,Scene scene,Map<String,Object> options,Budget budget) {
         validate(scene,options);
+        budget.check((1L<<20)+scene.boxes.size()*8192L);
         var geometry=rest(scene);
         var bounds=empty();
         for(var g:geometry) union(bounds,g.bounds);
@@ -40,6 +43,7 @@ public final class NativeModel {
     static List<Object> elements(List<Geometry> geometry,Artwork art,double[] centre,double fit,int w,int h,int start) {
         var elements=new ArrayList<Object>();
         for(var g:geometry) {
+            Budget.poll();
             double[] lo=new double[3],hi=new double[3],origin=new double[3],angles=Affine.euler(g.axes);
             double[] reconstructed=Affine.rotation(new double[3],angles);
             for(int i=0;i<3;i++) {
