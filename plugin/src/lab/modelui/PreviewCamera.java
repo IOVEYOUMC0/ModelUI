@@ -40,7 +40,7 @@ record PreviewCamera(boolean rotate, int angle, int zoomPhase) {
         return new PreviewCamera(false, angle, CENTRE);
     }
 
-    // A round trip lets repeated button clicks move beyond either end without a larger zoom tag.
+    // Decode legacy folded positions, but clamp new zoom input.
     private static int fold(int phase) { return 16 - Math.abs(16 - phase); }
     int zoom() { return fold(zoomPhase); }
     int percent() { return 60 + 10 * zoom(); }
@@ -48,7 +48,7 @@ record PreviewCamera(boolean rotate, int angle, int zoomPhase) {
     PreviewCamera axis(boolean turn) { return new PreviewCamera(turn, angle, zoomPhase); }
     PreviewCamera step(int delta) {
         return rotate ? new PreviewCamera(true, Math.floorMod(angle + delta, 24), zoomPhase)
-            : new PreviewCamera(false, angle, Math.floorMod(zoomPhase + delta, 32));
+            : new PreviewCamera(false, angle, Math.clamp((long) zoom() + delta, 0, 16));
     }
 
     /** Direct studio buttons commit one discrete step without another confirmation screen. */

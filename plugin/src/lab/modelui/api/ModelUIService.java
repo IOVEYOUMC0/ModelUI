@@ -20,6 +20,22 @@ public interface ModelUIService {
 
     int apiVersion();
 
+    /** Thread-safe. Empty for legacy catalogs without a validated report. */
+    default Optional<ModelDetails> details(String id) { return Optional.empty(); }
+
+    /** Thread-safe. Both values come from one successful transaction. */
+    record ShaderModule(String resourceVersion, lab.modelui.composer.Module module) {}
+    default Optional<ShaderModule> shaderModule() { return Optional.empty(); }
+
+    /** Thread-safe version token to match against a completed external pack-manager request. */
+    default Optional<String> resourceVersion() { return Optional.empty(); }
+
+    /** Primary thread. Check before sending items or virtual display packets. */
+    default PackState packState(Player player) { return PackState.UNMANAGED; }
+
+    /** Primary thread. External managers call only after successful loading of this resource version. */
+    default boolean confirmPack(Player player, String resourceVersion) { return false; }
+
     /** A snapshot of the compiled catalog in gallery order. */
     List<ModelInfo> models();
 

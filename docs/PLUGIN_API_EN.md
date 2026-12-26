@@ -133,10 +133,13 @@ boolean ended = playback.finished();
 `progress()` is the logical phase predicted from the supplied Bukkit world's game time. The shader calculates
 the rendered phase on the client and has no return channel, so the rendered phase may trail it by normal
 client-clock latency. `elapsedSeconds()` is elapsed time inside ModelUI's 24,000-tick time window.
-`durationSeconds()` is the effective compiled playback period, including the encoder's small loop-drift
-correction. Paused playback is exact because its phase is stored directly.
+`totalElapsedSeconds()` reports full elapsed time during playback. `durationSeconds()` reflects the encoded rate.
+The 24-bit carrier quantizes paused poses to 32767 intervals.
 
-Working displays use `worldDisplay.playback()` for the same information. Calling `play` starts a new session.
+Reacquire `worldDisplay.playback()` after play, model changes or reload. For virtual displays, send the item
+model and RGB from `carrier()` and save its `nextUpdateTick()`. At that world game tick, fetch and send the
+next carrier. `Long.MAX_VALUE` means no scheduled refresh. A single packet cannot enforce persistent ONCE
+or HOLD behavior across clock wraps. Texture flipbooks have an independent 24,000-tick window and can restart.
 
 The same session supports CraftEngine-style packet-only `ItemDisplay` implementations. The external packet
 adapter sends the `ItemStack` from `itemStack()` as the virtual display's item metadata and keeps that object as
@@ -172,17 +175,12 @@ display.remove();
 The display is a fixed, non-persistent `ItemDisplay`, positioned at the supplied location and using its yaw.
 `play` replaces the animation using the entity world's current game time. `scale` changes uniform scale in the
 supported 0.1 through 16 range. `remove` is idempotent and only removes the entity if it still has ModelUI's
-owner tag for the creating plugin.
+active handle for the creating plugin. Entity unload, owner cleanup and plugin disable retire handles. Use
+`move`, `transform`, `brightness`, `visible`, `switchModel`, `pause` and `resume` on the primary thread.
+`api.max-displays-per-plugin` defaults to 256 and `api.max-displays-total` to 1024. Caller-owned items are exempt.
 
-ModelUI tracks displays by the `Plugin` passed to `place`. It clears them when:
-
-1. the owner calls `WorldDisplay.remove()` or `modelui.clear(owner)`;
-2. the owner plugin disables;
-3. ModelUI disables.
-
-The default per-plugin limit is 256 live managed displays. Set `api.max-displays-per-plugin` in ModelUI's
-`config.yml` before restarting. `createItem` is not subject to this limit because the calling plugin owns that
-entity.
+Reload migrates managed displays by model ID and unique animation name. Failed mappings are logged and
+retired. Check `isAlive()`. Recreate external playback sessions after commit and release service references on disable.
 
 ## Automatic conversion and reload
 
@@ -196,8 +194,10 @@ Configure the existing ModelUI project directory:
 converter:
   enabled: true
   project-root: "/srv/modelui-lab"
-  python-executable: "python"
-  client-jar: ""
+  jobs: 2
+  memory-mb: 512
+  ray-steps: 900
+  cache-directory: ".model-cache"
   output-directory: "generated"
   timeout-seconds: 600
   resource-pack:
@@ -206,23 +206,31 @@ converter:
     force: false
 ```
 
-The plugin launches `pack/make_pack.py` in a background process without invoking a shell. Add or replace models
-below the configured project's `models/` directory, then call `/modelui convert`. The builder scans that
-directory through its normal catalog rules.
+The plugin runs its embedded Java compiler on a controlled background executor. It starts no Python or other
+subprocess. Add or replace models below the configured project's `models/` directory, then call
+`/modelui convert`. A production server needs neither Python, NumPy or Pillow nor a Minecraft client JAR.
 
-Every build writes to a new `.converter-*` staging directory. The plugin checks that all four generated
-artifacts exist and that both ZIP containers are readable. Only then does it replace the configured direct child
-of `plugins/ModelUILab`, such as `generated/`. A timed-out, failed or incomplete build leaves the published
-directory untouched. After publication, ModelUI stops the old preview runtime, loads the new catalog, rebuilds
-preview state and updates the existing registered `ModelUIService` object in place.
+The converter uses `--receipt` to stage four artifacts and `build.json`. A worker checks SHA-256, ZIP entries
+and CRCs, catalog, report and protocol. The previous directory stays available until the service publishes
+the new snapshot. Rebuild older output without a receipt using `/modelui convert` with the updated compiler.
 
-When `resource-pack.url` is configured, ModelUI computes the SHA-256 hash and sends the new archive to online
-players. The ZIP still has to be served at that URL by an HTTP server. A blank URL performs local generation and
-catalog reload only. Players need a resource reload before new model sprites and shaders become visible.
+Serve the exact ZIP at `converter.resource-pack.url`. Each deployment sends its SHA-1 with a fresh UUID and
+removes only the previous ModelUI request. Previews and managed displays require successful client loading.
 
-This is a coordinator around ModelUI's Python compiler. A server must provide Python, NumPy, Pillow and the
-configured project tree. ModelUI does not embed those runtimes, and this is not BetterModel's all-Java
-in-process converter.
+With an empty URL or a changed manual catalog, external managers must save `resourceVersion()` when issuing
+a request and call `confirmPack(player, version)` on the primary thread only after that player loaded that version.
+Keep the original token through the callback. Check `packState(player)` on the primary thread before sending
+virtual items. Managed versions require `LOADED`. Legacy local startup catalogs use `UNMANAGED` and assume
+preinstalled resources. Thread-safe queries include `details(id)`, `resourceVersion()` and `shaderModule()`.
+The last returns a verified module with its version. Legacy catalogs can lack that metadata.
+
+`jobs` bounds parallel model compilation, `memory-mb` bounds the estimated working set and `timeout-seconds`
+sets the cooperative cancellation deadline. `cache-directory` stores content-addressed results keyed by model,
+dependency files, options, protocol and compiler version. Unchanged models reuse validated output.
+
+The Python compiler remains in the repository as an independent reference and experiment runner. Production
+plugin conversion, the Java CLI and automatic reload no longer invoke it. See
+[Java compiler](JAVA_COMPILER_EN.md) for coverage and migration limits.
 
 ## Staging external model exports
 

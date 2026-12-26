@@ -83,9 +83,33 @@ class ExternalImportTest(unittest.TestCase):
 
             output = root / "models"
             result = external.stage(model, output, model_id="local_texture")
-            self.assertTrue((output / "textures/manta.png").is_file())
-            self.assertTrue((output / "textures/manta.png.mcmeta").is_file())
+            self.assertTrue((output / "textures/local_texture/textures/manta.png").is_file())
+            self.assertTrue((output / "textures/local_texture/textures/manta.png.mcmeta").is_file())
             self.assertIn("idle", bb.load(result.model).clips)
+            old = (output / "textures/local_texture/textures/manta.png").read_bytes()
+            with Image.open(texture) as source_image:
+                changed = source_image.convert("RGBA")
+            changed.putpixel((0, 0), (14, 25, 36, 255))
+            changed.save(texture)
+            external.stage(model, output, model_id="another", force=True)
+            self.assertEqual((output / "textures/local_texture/textures/manta.png").read_bytes(), old)
+            self.assertNotEqual((output / "textures/another/textures/manta.png").read_bytes(), old)
+
+    def test_rollback_after_model_replacement(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = ROOT / "examples/manta.bbmodel"
+            external.stage(source, root, model_id="swap")
+            before = {p.name: p.read_bytes() for p in root.iterdir()}
+            replace = Path.replace
+            def fail(path, dest):
+                if path.name == "swap.ui.json" and path.parent.name.startswith(".modelui-import-"):
+                    raise PermissionError("busy")
+                return replace(path, dest)
+            with patch.object(Path, "replace", fail), self.assertRaises(PermissionError):
+                external.stage(source, root, model_id="swap", name="other", force=True)
+            self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, before)
 
     def test_gecko_sidecar_is_copied_and_selected(self):
         sidecar = {

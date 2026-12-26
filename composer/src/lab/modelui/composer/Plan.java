@@ -12,6 +12,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 /** The finished result of one run. Either all of it reaches the pack or nothing. */
 public final class Plan {
@@ -33,6 +34,10 @@ public final class Plan {
     /** False after a conflict. Then there is nothing to write. */
     public boolean ready() { return files != null; }
     Map<String, byte[]> files() { return files; }
+    /** Read-only snapshot for an in-memory producer such as the Java pack builder. */
+    public Map<String, byte[]> output() {
+        return files == null ? null : java.util.Collections.unmodifiableMap(new TreeMap<>(files));
+    }
 
     /** Whether the pack already is the way this plan wants it. */
     public boolean unchanged(Path root) throws IOException {

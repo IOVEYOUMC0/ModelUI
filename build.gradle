@@ -1,0 +1,89 @@
+subprojects {
+    apply plugin: 'java-library'
+    sourceSets.main.java.srcDirs = ['src']
+    sourceSets.test.java.srcDirs = ['test']
+    tasks.withType(JavaCompile).configureEach {
+        options.encoding = 'UTF-8'
+        options.release = project.name in ['modelui-plugin','modelui-api'] ? 25 : 21
+        options.compilerArgs += ['-proc:none']
+    }
+    tasks.withType(AbstractArchiveTask).configureEach {
+        preserveFileTimestamps = false
+        reproducibleFileOrder = true
+    }
+    tasks.named('test') { enabled = false } // The project's tests are standalone Java mains.
+}
+project(':modelui-composer') {
+    processResources { from('src') { include 'adapters/**' } }
+    jar {
+        archiveFileName = 'ModelUI-Composer.jar'
+        manifest { attributes 'Main-Class':'lab.modelui.composer.Main' }
+    }
+}
+project(':modelui-compiler') { dependencies { api project(':modelui-composer') } }
+project(':modelui-pack') {
+    dependencies { api project(':modelui-compiler') }
+    processResources {
+        from('../pack/shaders') { into 'modelui/shaders' }
+        from('resources')
+    }
+}
+project(':modelui-cli') {
+    dependencies { implementation project(':modelui-pack') }
+    jar {
+        archiveFileName = 'ModelUI-CLI.jar'
+        manifest { attributes 'Main-Class':'lab.modelui.cli.Main' }
+    }
+}
+def paper = { p ->
+    p.repositories { mavenCentral(); maven { url = 'https://repo.papermc.io/repository/maven-public/' } }
+    def local = p.findProperty('paperLibs')
+    if (local) return p.fileTree(dir:rootProject.file(local), include:'**/*.jar')
+    'io.papermc.paper:paper-api:26.3.build.175-stable'
+}
+project(':modelui-api') {
+    sourceSets.main.java.srcDirs = ['../plugin/src']
+    sourceSets.main.java.include 'lab/modelui/api/**'
+    dependencies {
+        api project(':modelui-composer')
+        compileOnly paper(project)
+    }
+}
+project(':modelui-plugin') {
+    sourceSets.main.java.exclude 'lab/modelui/api/**'
+    sourceSets { stubs { java.srcDirs = ['stubs'] } }
+    dependencies {
+        implementation project(':modelui-api')
+        implementation project(':modelui-pack')
+        compileOnly paper(project)
+        testImplementation paper(project)
+        stubsCompileOnly paper(project)
+        compileOnly sourceSets.stubs.output
+    }
+    sourceSets.test.java.include '*Test.java'
+    sourceSets.test.java.exclude 'CraftEngine*'
+    processResources { from('src') { include '*.yml' } }
+    jar { archiveFileName = 'ModelUILab.jar' }
+}
+[project(':modelui-cli'), project(':modelui-plugin')].each { target ->
+    target.jar {
+        dependsOn target.configurations.runtimeClasspath
+        from { target.configurations.runtimeClasspath.collect { target.zipTree(it) } }
+        exclude 'META-INF/MANIFEST.MF'
+        exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA'
+    }
+}
+def checks = [composer:['ComposerTest'], compiler:['CompilerTest'], pack:['PackTest'],
+              plugin:['CatalogTest','WorldTagTest','PreviewTest','ExtensionApiTest','ConverterTest','CommandRouterTest']]
+checks.each { part, tests ->
+    def p = project(":modelui-${part}")
+    tests.each { name ->
+        def runner = p.tasks.register("run${name}", JavaExec) {
+            dependsOn p.testClasses
+            workingDir = rootDir
+            classpath = p.sourceSets.test.runtimeClasspath
+            mainClass = 'lab.modelui.' + (part == 'plugin' ? '' : part + '.') + name
+        }
+        p.tasks.named('check') { dependsOn runner }
+    }
+}

@@ -306,6 +306,18 @@ class ImportTest(Workspace):
         self.assertTrue(any("ywa" in w for w in first["warnings"]) and any("fps" in w for w in first["warnings"]))
         self.assertIn("ywa", text)
 
+    def test_cache_invalidates_one_input_and_keeps_output_order(self):
+        self.models({"first.bbmodel": project(), "second.bbmodel": project(1)})
+        models = make_pack.catalog_entries(make_pack.make_catalog(self.root))
+        cache = self.root / "cache"
+        first = list(make_pack.compile_gallery(self.root, models, cache, 2))
+        second = list(make_pack.compile_gallery(self.root, models, cache, 1))
+        self.assertTrue(all(r[-1] == "cache" for _, r in second))
+        self.assertEqual([r[0] for _, r in first], [r[0] for _, r in second])
+        (self.root / "models/first.bbmodel").write_text(json.dumps(project(2)), "utf8")
+        third = list(make_pack.compile_gallery(self.root, models, cache, 2))
+        self.assertEqual([m.tag for m, r in third if r[-1] != "cache"], ["first"])
+
     def test_failure_keeps_the_old_artifacts(self):
         self.models({"good.bbmodel": project()})
         self.build()
@@ -313,6 +325,23 @@ class ImportTest(Workspace):
         self.refuse("bad.bbmodel → ", {"good.bbmodel": project(3), "bad.bbmodel": {**project(), "textures": []}})
         self.refuse("Expecting|JSON", {"bad.bbmodel": "{"})
         self.assertEqual({name: (self.output / name).read_bytes() for name in ARTIFACTS}, before)
+
+    def test_receipt_failure_restores_all_artifacts(self):
+        self.models({"good.bbmodel": project()})
+        self.build(receipt=True)
+        before = {p.name: p.read_bytes() for p in self.output.iterdir()}
+        self.assertEqual(set(before), {*ARTIFACTS, "build.json"})
+        self.models({"good.bbmodel": project(5)})
+        replace = Path.replace
+
+        def refuse(path, target):
+            if Path(target) == self.output / "build.json":
+                raise PermissionError(13, "receipt in use")
+            return replace(path, target)
+
+        with mock.patch.object(Path, "replace", refuse), self.assertRaises(PermissionError):
+            self.build(receipt=True)
+        self.assertEqual({p.name: p.read_bytes() for p in self.output.iterdir()}, before)
 
     def test_refused_replacement_is_undone(self):
         """Windows may refuse to replace a file which is open. Then all three stay as they were."""

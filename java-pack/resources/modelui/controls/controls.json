@@ -1,0 +1,76 @@
+{
+  "providers": [
+    {
+      "type": "bitmap",
+      "file": "modelui:gui/modelui_jewel.png",
+      "height": 20,
+      "ascent": -32,
+      "chars": [
+        ""
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "modelui:gui/modelui_portrait.png",
+      "height": 96,
+      "ascent": 6,
+      "chars": [
+        ""
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "modelui:gui/modelui_card.png",
+      "height": 90,
+      "ascent": 7,
+      "chars": [
+        ""
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "modelui:gui/modelui_peek.png",
+      "height": 54,
+      "ascent": -11,
+      "chars": [
+        ""
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "modelui:gui/modelui_yaw_left.png",
+      "height": 12,
+      "ascent": 7,
+      "chars": [
+        ""
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "modelui:gui/modelui_yaw_right.png",
+      "height": 12,
+      "ascent": 7,
+      "chars": [
+        ""
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "modelui:gui/modelui_zoom_out.png",
+      "height": 12,
+      "ascent": 7,
+      "chars": [
+        ""
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "modelui:gui/modelui_zoom_in.png",
+      "height": 12,
+      "ascent": 7,
+      "chars": [
+        ""
+      ]
+    }
+  ]
+}

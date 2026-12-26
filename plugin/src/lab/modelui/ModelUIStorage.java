@@ -1,11 +1,7 @@
 package lab.modelui;
 
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.logging.Logger;
 import org.bukkit.plugin.Plugin;
 
 /** Filesystem locations shared by startup, reload and the conversion pipeline. */
@@ -21,7 +17,8 @@ final class ModelUIStorage {
         String output = plugin.getConfig().getString("converter.output-directory", "generated");
         if (plugin.getConfig().getBoolean("converter.enabled", false) && output != null && !output.isBlank()) {
             Path generated = resolve(data, output);
-            if (generated != null && Files.isRegularFile(generated.resolve("models.tsv"))) {
+            if (generated != null && data.equals(generated.getParent()) && !Files.isSymbolicLink(generated)
+                && Files.isRegularFile(generated.resolve("models.tsv"))) {
                 return generated.resolve("models.tsv");
             }
         }
@@ -43,18 +40,20 @@ final class ModelUIStorage {
         }
     }
 
-    static Catalog load(Path file, Logger logger) throws IOException {
-        if (!Files.isRegularFile(file)) throw new IOException("找不到图鉴文件 " + file);
-        List<String> warnings = new ArrayList<>();
-        Catalog catalog = Catalog.load(file, warnings::add);
-        for (String warning : warnings) logger.warning(warning);
-        return catalog;
+    static boolean needsValidation(Plugin plugin) {
+        Path folder = published(plugin);
+        if (!plugin.getConfig().getBoolean("converter.enabled") || folder == null
+                || !data(plugin).equals(folder.getParent())) return false;
+        return Files.exists(folder.resolve("build.json"))
+            || (!plugin.getConfig().getString("converter.resource-pack.url", "").isBlank()
+                && Files.exists(folder.resolve("models.tsv")));
     }
 
-    static Catalog startup(Plugin plugin) {
-        List<String> warnings = new ArrayList<>();
-        Catalog catalog = Catalog.load(activeCatalog(plugin), warnings::add);
-        for (String warning : warnings) plugin.getLogger().warning(warning);
-        return catalog;
+    static boolean defer(Path file) {
+        try {
+            return Files.isRegularFile(file) && Files.size(file) > 65536;
+        } catch (java.io.IOException e) {
+            return true;
+        }
     }
 }

@@ -152,6 +152,7 @@ See the project verification documentation for test environments, performance me
 - The Native backend accepts static boxes and 26.3 cuboid Euler rotations. It cannot represent skeletal rotation or scale, triangles, shears, animation or flipbooks.
 - The lightmap alpha data side channel is an experimental build option disabled by default and still requires OpenGL and Vulkan client validation.
 - New models and animations still require rebuilding and loading the resource pack.
+- Production conversion and `/modelui convert` use the embedded Java compiler. Python, NumPy, Pillow and a client JAR are no longer required. Python remains an optional reference implementation; see [Java compiler](docs/JAVA_COMPILER.md) for current coverage.
 - Runtime parameters are limited by the data channels exposed by the vanilla client.
 - The server cannot obtain arbitrary continuous pointer coordinates. Hover hints remain client-side. Interaction state is reconstructed from studio icon hits.
 - Low-end GPUs and additional hardware configurations still require further testing.
@@ -180,6 +181,7 @@ Project documentation covers:
 - [Render backends and Iris compatibility levels](docs/RENDER_BACKENDS.md)
 - [Backend measurements](docs/PERFORMANCE.md)
 - [External plugin API](docs/PLUGIN_API_EN.md)
+- [Java compiler, CLI and migration limits](docs/JAVA_COMPILER_EN.md)
 - [Commands and plugin modules](docs/COMMANDS_EN.md)
 - [Dialog interaction and font rendering model](docs/INTERACTION_MODEL_EN.md)
 

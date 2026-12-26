@@ -129,10 +129,13 @@ boolean ended = playback.finished();
 
 `progress()` 是根据传入 Bukkit 世界时间计算的逻辑相位。实际渲染相位由客户端着色器计算，着色器没有回传
 通道，因此画面相位可能按正常客户端时钟延迟略晚于该值。`elapsedSeconds()` 是 ModelUI 的 24000 刻时间
-窗口内已经经过的秒数。`durationSeconds()` 是编译后的有效播放周期，包含编码器为对齐世界时钟所做的小幅
-循环漂移修正。暂停状态直接保存相位，所以结果精确。
+窗口内已经经过的秒数。移动中的会话可用 `totalElapsedSeconds()` 读取完整经过时间。
+`durationSeconds()` 使用编码后速率对应的周期。暂停相位在 24 位载体中量化到 32767 个间隔。
 
-代管展示可通过 `worldDisplay.playback()` 获取同一会话。调用 `play` 会开始新会话。
+代管展示通过 `worldDisplay.playback()` 取得当前会话。`play`、模型切换和目录提交后应重新获取。
+虚拟实体可从 `carrier()` 同时取得物品模型、RGB 和下一次更新时间。发送时保存返回的
+`nextUpdateTick()`，到达对应世界游戏刻时重新读取并发送。`Long.MAX_VALUE` 表示无需定时刷新。
+这是完成 ONCE、锁定 HOLD 和跨周期校正的必要步骤。单独发送一次物品无法保证永久结束。
 
 该会话同样适用于类似 CraftEngine 的纯发包 `ItemDisplay`。外部发包适配器把 `itemStack()` 返回的
 `ItemStack` 写入虚拟展示实体元数据，并保存返回的会话对象。切换动作时创建新会话并重新发送物品元数据。
@@ -144,7 +147,7 @@ CraftEngine 的 `item_display` 家具元素采用同一种载体形式。它先�
 `item_model` 与 `custom_model_data.colors[0]`，或者由单独的适配器发送 API 会话中的物品载体。CE 家具配置
 不能直接接收 Bukkit `ItemStack`。
 
-进度只对应几何动画。纹理翻页继续使用独立的编译时钟。
+进度只对应几何动画。纹理翻页使用独立时钟，纹理 ONCE 和 HOLD 在 24000 刻窗口回绕时仍会重启。
 
 ## 代管世界展示
 
@@ -165,16 +168,12 @@ display.remove();
 
 展示实体是不持久化的固定 `ItemDisplay`，位置和朝向取自传入的 `Location`。`play` 使用实体所在世界当前的
 游戏刻重新开始动作。`scale` 修改 0.1 到 16 范围内的等比缩放。`remove` 可重复调用，只有实体仍带创建插件
-对应的 ModelUI 所有者标记时才会移除。
+对应的有效句柄时才会移除。实体卸载、所有者清理或插件禁用会使句柄失效。
+`move`、`transform`、`brightness`、`visible`、`switchModel`、`pause` 和 `resume` 均在主线程调用。
+`api.max-displays-per-plugin` 和 `api.max-displays-total` 默认分别为 256 和 1024。调用方自行发送的物品不计入。
 
-ModelUI 按传入 `place` 的 `Plugin` 管理展示实体，并在以下情况清理：
-
-1. 所有者调用 `WorldDisplay.remove()` 或 `modelui.clear(owner)`；
-2. 所有者插件禁用；
-3. ModelUI 禁用。
-
-每个外部插件默认最多同时拥有 256 个代管展示实体。可在 ModelUI 的 `config.yml` 中修改
-`api.max-displays-per-plugin` 并重启。通过 `createItem` 创建的物品由调用方持有，不计入该限制。
+重载按模型 ID 和唯一动作名称迁移代管展示。无法映射的展示会移除并记录日志，可通过 `isAlive()` 检查。
+外部播放会话在目录提交后失效。插件禁用后应释放旧服务引用。
 
 ## 自动转换与热重载
 
@@ -187,8 +186,10 @@ ModelUI 按传入 `place` 的 `Plugin` 管理展示实体，并在以下情况�
 converter:
   enabled: true
   project-root: "/srv/modelui-lab"
-  python-executable: "python"
-  client-jar: ""
+  jobs: 2
+  memory-mb: 512
+  ray-steps: 900
+  cache-directory: ".model-cache"
   output-directory: "generated"
   timeout-seconds: 600
   resource-pack:
@@ -197,19 +198,29 @@ converter:
     force: false
 ```
 
-插件在后台进程调用 `pack/make_pack.py`，不会经过系统命令行解释器。在配置项目的 `models/` 中添加或替换
-模型后执行 `/modelui convert`。构建器会按原有目录规则扫描这些输入。
+插件在受控后台执行器中调用内置 Java 编译器，不启动 Python 或其他子进程。在配置项目的 `models/`
+中添加或替换模型后执行 `/modelui convert`。构建器按原有目录规则扫描输入，不需要服务端安装 Python、
+NumPy、Pillow 或 Minecraft 客户端 JAR。
 
-每次构建写入新的 `.converter-*` 暂存目录。插件确认四份制品齐全且两个 ZIP 均可读取后，才替换
-`plugins/ModelUILab` 下配置的直接子目录，例如 `generated/`。超时、失败或制品不完整时，已发布目录保持
-不变。安装成功后，ModelUI 停止旧预览运行状态、载入新目录、重建预览组件，并原地更新已经注册给外部
-插件的同一个 `ModelUIService` 对象。
+转换器调用新版编译器的 `--receipt` 选项，在暂存目录生成四份制品和 `build.json`。
+后台校验 SHA-256、ZIP 内容与 CRC、目录、报告和协议。安装时保留旧目录，直到同一服务发布新快照。
+旧版生成目录如缺少回执，请用新版编译器重新执行 `/modelui convert`。
 
-配置 `resource-pack.url` 后，ModelUI 计算 SHA-256 并向在线玩家发送新资源包。该 URL 必须由 HTTP 服务实际
-提供对应 ZIP。URL 留空时只完成本地生成和目录热重载。客户端仍需完成资源重载后才会显示新增贴图及着色器。
+配置 `converter.resource-pack.url` 后，HTTP 服务需提供该版本 ZIP。每次发布生成新 UUID，
+使用 SHA-1 发送，只移除 ModelUI 上一次请求的 UUID。玩家加载成功后才能使用新版预览和代管展示。
 
-这一层是 ModelUI Python 编译器的协调器。服务端必须提供 Python、NumPy、Pillow 和配置的项目目录，
-ModelUI 不内嵌这些运行库，也不是 BetterModel 那种纯 Java 同进程转换器。
+URL 留空或手动热重载更改了目录时，外部管理器应保存本次请求的 `resourceVersion()`，仅在该玩家
+成功加载对应资源后在主线程调用 `confirmPack(player, version)`。禁止用回调到达时的最新版本冒充请求版本。
+`shaderModule()` 同时返回已验证模块和版本。旧式本地启动目录为 `UNMANAGED`，依赖管理员预装。
+外部发包前自行在主线程检查 `packState(player)`，托管版本须为 `LOADED`。
+`details(id)`、`shaderModule()` 和 `resourceVersion()` 可跨线程读取，旧式目录可能没有元数据。
+
+`jobs` 控制并行模型数，`memory-mb` 限制估算工作集，`timeout-seconds` 控制整个任务的协作取消期限。
+`cache-directory` 保存以模型、依赖文件、选项、协议和编译器版本计算键的缓存；未变化的模型会复用
+已验证结果，输入变化只重建对应模型。
+
+仓库中的 Python 编译器继续作为独立的参考实现与算法实验工具。生产插件、Java CLI 和自动热重载不再调用它。
+支持范围和迁移限制见 [Java 编译器](JAVA_COMPILER.md)。
 
 ## 暂存外部模型导出
 

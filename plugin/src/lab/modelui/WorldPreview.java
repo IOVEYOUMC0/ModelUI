@@ -26,7 +26,7 @@ final class WorldPreview implements Listener {
     static final float MIN_SCALE = .1f, MAX_SCALE = 16;
     private final NamespacedKey key;
 
-    /** View range by height. The catalog knows no width, so displays keep the culling size of zero, which never culls. */
+    /** Fallback for catalogs without a full bounds report. */
     static float range(double blocks, float scale) {
         return Math.clamp(blocks == 0 ? scale : (float) Math.max(1, blocks) * scale / 4, 1, 4);
     }
@@ -38,7 +38,15 @@ final class WorldPreview implements Listener {
         return value;
     }
 
-    WorldPreview(Plugin plugin) { key = new NamespacedKey(plugin, "world_preview"); }
+    private final PackPublisher packs;
+    private record Preview(UUID owner, ItemDisplay display, Catalog.Model model,
+                           lab.modelui.api.DisplayAnimation choice, long start, long next) {}
+    private final java.util.Map<UUID, Preview> active = new java.util.HashMap<>();
+
+    WorldPreview(Plugin plugin, PackPublisher packs) {
+        key = new NamespacedKey(plugin, "world_preview");
+        this.packs = packs;
+    }
 
     static ItemStack item(Catalog.Model model, WorldTag tag) {
         ItemStack stack = ItemStack.of(Material.PAPER);
@@ -58,9 +66,10 @@ final class WorldPreview implements Listener {
         double distance = 2 + Math.min(12, Math.max(1, model.blocks()) * scale);
         Location at = player.getLocation().add(-Math.sin(turn) * distance, 0, Math.cos(turn) * distance);
         at.setRotation(Location.normalizeYaw(player.getYaw() + 180), 0);
-        // Looping keeps one-shot clips visible and never needs a second update when the 20 minute clock wraps.
+        long start = at.getWorld().getGameTime();
         WorldTag tag = WorldTag.at(at.getWorld().getGameTime(), clip, speed, WorldTag.LOOP);
-        at.getWorld().spawn(at, ItemDisplay.class, display -> {
+        ItemDisplay entity = at.getWorld().spawn(at, ItemDisplay.class, display -> {
+            display.setVisibleByDefault(false);
             display.setPersistent(false);
             display.getPersistentDataContainer().set(key, PersistentDataType.STRING, player.getUniqueId().toString());
             display.setItemStack(item(model, tag));
@@ -70,16 +79,37 @@ final class WorldPreview implements Listener {
                 new Vector3f(scale), new Quaternionf()));
             display.setViewRange(range(model.blocks(), scale));
         });
+        var choice = new lab.modelui.api.DisplayAnimation(clip,
+            java.util.Arrays.stream(lab.modelui.api.DisplayAnimation.Speed.values())
+                .filter(v -> v.factor() == tag.factor()).findFirst().orElseThrow(),
+            speed == WorldTag.PAUSED ? lab.modelui.api.DisplayAnimation.Playback.DEFAULT
+                : lab.modelui.api.DisplayAnimation.Playback.LOOP, 0);
+        long next = PlaybackMath.carrier(ApiBridge.animationInfo(model, clip), choice, start, start).next();
+        active.put(entity.getUniqueId(), new Preview(player.getUniqueId(), entity, model, choice, start, next));
+        packs.bounds(entity, model, scale);
+        packs.track(entity);
         return true;
     }
 
-    // null = everybody's
+    void tick() {
+        for (var entry : active.entrySet()) {
+            Preview p = entry.getValue();
+            if (p.next == Long.MAX_VALUE) continue;
+            long now = p.display.getWorld().getGameTime();
+            if (now < p.next) continue;
+            var wire = PlaybackMath.carrier(ApiBridge.animationInfo(p.model, p.choice.animation()), p.choice, p.start, now);
+            p.display.setItemStack(item(p.model, wire.tag()));
+            entry.setValue(new Preview(p.owner, p.display, p.model, p.choice, p.start, wire.next()));
+        }
+    }
+
+    @EventHandler public void removed(org.bukkit.event.entity.EntityRemoveEvent event) {
+        var id = event.getEntity().getUniqueId();
+        if (active.remove(id) != null) packs.forget(id);
+    }
+
     private List<ItemDisplay> displays(UUID owner) {
-        return Bukkit.getWorlds().stream().flatMap(world -> world.getEntitiesByClass(ItemDisplay.class).stream())
-            .filter(display -> {
-                String tag = display.getPersistentDataContainer().get(key, PersistentDataType.STRING);
-                return tag != null && (owner == null || tag.equals(owner.toString()));
-            }).toList();
+        return active.values().stream().filter(p -> owner == null || owner.equals(p.owner)).map(Preview::display).toList();
     }
 
     int clear(UUID owner) {

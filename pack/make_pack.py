@@ -4,13 +4,16 @@ Every model is one data texture in the items atlas. GUI text and item displays s
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from tempfile import NamedTemporaryFile
+from inputs import input_digest
 import json
 import os
 import re
 import shutil
 import time
 from dataclasses import dataclass
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -118,7 +121,7 @@ class Model:
         columns = [self.tag, self.label, self.sprite, ",".join(clips), f"{height:g}"]
         if animations:
             columns.extend((
-                ",".join(f"{float(animation.get('playback_seconds', animation['seconds'])):.9g}"
+                ",".join(str(float(animation.get("playback_seconds", animation["seconds"])))
                          for animation in animations),
                 ",".join(animation["mode"] for animation in animations),
             ))
@@ -156,6 +159,9 @@ def catalog_entries(rows):
         tag = row["id"].lower()
         label = row["name"].strip()
         path = row["file"]
+        need(path and not Path(path).is_absolute() and not Path(path).drive and ":" not in path
+             and ".." not in Path(path).parts and "\\" not in path and tag not in {".", ".."},
+             f"不安全的模型路径或 ID {path}")
         need(
             re.fullmatch(r"[a-z0-9_.-]{1,64}", tag) and tag not in names,
             f"{path} 的 ID 无效或重复，请指定其他英文 id",
@@ -173,8 +179,11 @@ def catalog_entries(rows):
     return models
 
 
-def feature_prefix(name, lightmap_telemetry=False, mesh=False):
+def feature_prefix(name, lightmap_telemetry=False, mesh=False, ray_steps=900):
     prefix=""
+    if name == "trace" and ray_steps != 900:
+        need(type(ray_steps) is int and 900 <= ray_steps <= 8192, "ray_steps 需要 900–8192")
+        prefix += f"#define LAB_STEPS {ray_steps}\n"
     if lightmap_telemetry and name=="entry_item_fragment":
         prefix+="#define LAB_LIGHTMAP_TELEMETRY\n"
     if mesh and name in ("entry_item_vertex", "entry_outline_vertex"):
@@ -182,12 +191,12 @@ def feature_prefix(name, lightmap_telemetry=False, mesh=False):
     return prefix
 
 
-def shader_info(folder, lightmap_telemetry=False, mesh=False):
+def shader_info(folder, lightmap_telemetry=False, mesh=False, ray_steps=900):
     """What the pack tells other tools about itself."""
     source=b""
     for name in INCLUDES:
         text=(folder / f"{name}.glsl").read_text("utf8")
-        text=feature_prefix(name,lightmap_telemetry,mesh)+text
+        text=feature_prefix(name,lightmap_telemetry,mesh,ray_steps)+text
         source+=text.encode()
     extra={}
     if lightmap_telemetry:
@@ -231,11 +240,12 @@ float labLightmapByte() {
     return float((bits>>((at%%4)*8))&255u)/255.0;
 }
 """ % "\n".join(fields)
+    need(source.count("void main() {\n    // Calculate block")==1, "26.3 lightmap 入口不匹配")
     source=source.replace("void main() {\n    // Calculate block", helper+"\nvoid main() {\n    // Calculate block")
     return source.replace(TELEMETRY_MARKER, "    fragColor = vec4(color, labLightmapByte());")
 
 
-def shader_sources(jar, folder, lightmap_telemetry=False, mesh=False):
+def shader_sources(jar, folder, lightmap_telemetry=False, mesh=False, ray_steps=900):
     """The renderer and the three vanilla programs which carry models. Everything else stays untouched."""
     with ZipFile(jar) as archive:
         version = json.loads(archive.read("version.json"))
@@ -243,11 +253,13 @@ def shader_sources(jar, folder, lightmap_telemetry=False, mesh=False):
     includes = {f"{INCLUDE}{name}.glsl": (folder / f"{name}.glsl").read_text("utf8") for name in INCLUDES}
     for name in INCLUDES:
         key=f"{INCLUDE}{name}.glsl"
-        includes[key]=feature_prefix(name,lightmap_telemetry,mesh)+includes[key]
+        includes[key]=feature_prefix(name,lightmap_telemetry,mesh,ray_steps)+includes[key]
     yield from includes.items()
-    yield from composer.standalone(shader_info(folder,lightmap_telemetry,mesh), includes, vanilla_sources(jar,mesh)).items()
     if lightmap_telemetry:
-        yield CORE+"lightmap.fsh",lightmap_telemetry_source(jar)
+        includes[CORE+"lightmap.fsh"] = lightmap_telemetry_source(jar)
+    yield from composer.standalone(shader_info(folder,lightmap_telemetry,mesh,ray_steps), includes, vanilla_sources(jar,mesh)).items()
+    if lightmap_telemetry:
+        yield CORE+"lightmap.fsh",includes[CORE+"lightmap.fsh"]
 
 
 def vanilla_sources(jar, mesh=False):
@@ -275,6 +287,10 @@ def convert(path, options):
     """Model file and options to (image, report, item assets)."""
     clock = time.perf_counter()
     model = bb.load(path, options)
+    return encode_model(model, options, clock)
+
+
+def encode_model(model, options, clock):
     motions = ir.build_motions(model, options)
     image, report, space = encode.encode(model, motions, options, display.writer(options))
     for key in sorted(set(options) - OPTIONS):
@@ -293,32 +309,26 @@ def png(image):
 def build_native_only(root=ROOT, output=None):
     """Write a vanilla-only resource pack with no core-shader overrides or Wardrobe fonts."""
     output=Path(output or (root/"ModelUI-Native.zip"))
-    models=catalog_entries(make_catalog(root))
-    need(models,"native 资源包至少需要一款模型")
-    need(all(model.options.get("backend")=="native" for model in models),
-         "native-only 资源包中的每款模型都需要 backend=native")
+    models = [m for m in catalog_entries(make_catalog(root)) if m.options.get("backend") == "native"]
+    need(models, "native 资源包至少需要一款模型")
     output.parent.mkdir(parents=True,exist_ok=True)
-    temporary=output.with_name("."+output.name+".tmp")
+    with TemporaryDirectory(dir=output.parent, prefix=".native-") as staging:
+        temporary = Path(staging) / output.name
+        _write_native(root, models, temporary)
+        temporary.replace(output)
+    return output
+
+
+def _write_native(root, models, temporary):
     with ZipFile(temporary,"w") as archive:
         put(archive,"pack.mcmeta",{"pack":{
             "description":"ModelUI-Lab Native · Minecraft 26.3",
             "min_format":PACK_FORMAT,"max_format":PACK_FORMAT}})
         for model in models:
-            path=root/model.options["file"]
-            image,meta,space=convert(path,model.options)
-            assets,_=world.assets(model.tag,image.size,space,model.options)
-            # Native-only has no Ray data readers. Keep only the padded artwork canvas and
-            # rebase its v coordinates, removing header, body, descriptors and animation tables.
-            width,height=image.size
-            art_height=meta["texels"]["art"]//width
-            art_y=height-1-art_height
-            art=image.crop((0,art_y,width,art_y+art_height))
-            model_path=f"assets/modelui/models/item/{model.tag}.json"
-            for element in assets[model_path]["elements"]:
-                for face in element["faces"].values():
-                    u,v,U,V=face["uv"]
-                    face["uv"]=[u,16*(v/16*height-art_y)/art_height,
-                                U,16*(V/16*height-art_y)/art_height]
+            path = model_path(root, model)
+            source = bb.load(path, model.options)
+            art, space = encode.native_only(source, ir.build_motions(source, model.options), model.options)
+            assets, _ = world.assets(model.tag, art.size, space, model.options)
             put(archive,f"{SPRITES}{model.tag}.png",png(art))
             for name,value in assets.items():
                 put(archive,name,value)
@@ -326,12 +336,81 @@ def build_native_only(root=ROOT, output=None):
         need(archive.testzip() is None,"native ZIP 校验失败")
         need(not any(name.startswith(CORE) or name.startswith(INCLUDE) for name in archive.namelist()),
              "native-only 资源包不应包含核心着色器")
-    temporary.replace(output)
-    return output
 
 
-def write_gallery(root, folder, jar, models, lightmap_telemetry=False):
-    """Encode one model at a time. All carriers share its data texture."""
+def model_path(root, model):
+    path = (root / model.options["file"]).resolve()
+    need(path.is_relative_to(root.resolve()), f"模型路径越出项目目录 {path.name}")
+    return path
+
+
+def compiler_key():
+    digest = sha256(f"{PROTOCOL}:{encode.VERSION}:{np.__version__}:{Image.__version__}".encode())
+    for path in sorted(Path(__file__).parent.glob("*.py")):
+        digest.update(path.read_bytes())
+    return digest
+
+
+def compile_entry(root, model, cache, compiler):
+    """Hash the actual files consumed by the IR readers, including nested attachments and sidecars."""
+    path = model_path(root, model)
+    start = time.perf_counter()
+    digest = compiler.copy()
+    digest.update(json.dumps([model.tag, model.options], sort_keys=True, ensure_ascii=False).encode())
+    try:
+        token = input_digest.set(digest)
+        try:
+            source = bb.load(path, model.options)
+        finally:
+            input_digest.reset(token)
+        key = digest.hexdigest()
+        entry = cache / (key + ".zip") if cache else None
+        if entry and entry.is_file():
+            try:
+                with ZipFile(entry) as stored:
+                    if stored.comment == key.encode() and all(i.file_size <= 64 << 20 for i in stored.infolist()):
+                        meta, assets, bounds = json.loads(stored.read("result.json"))
+                        return stored.read("image.png"), meta, assets, bounds, "cache"
+            except (BadZipFile, OSError, ValueError, KeyError):
+                pass
+        image, meta, space = encode_model(source, model.options, start)
+        assets, bounds = world.assets(model.tag, image.size, space, model.options)
+        data = png(image)
+        elapsed = meta.pop("seconds")
+        if entry:
+            cache.mkdir(parents=True, exist_ok=True)
+            with NamedTemporaryFile(dir=cache, delete=False) as tmp:
+                temp = Path(tmp.name)
+            try:
+                with ZipFile(temp, "w") as stored:
+                    stored.comment = key.encode()
+                    stored.writestr("result.json", json.dumps([meta, assets, bounds]))
+                    stored.writestr("image.png", data)
+                temp.replace(entry)
+            finally:
+                temp.unlink(missing_ok=True)
+        return data, meta, assets, bounds, f"{elapsed:.2f} s"
+    except Exception as error:
+        raise ValueError(f"{path.name} → {error}") from error
+
+
+def compile_gallery(root, models, cache, jobs):
+    need(1 <= jobs <= 16, "jobs 应为 1–16")
+    compiler = compiler_key()
+    # Bound in-flight images to one batch, emit in gallery order, cancel queued work on failure.
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        for i in range(0, len(models), jobs):
+            batch = models[i:i+jobs]
+            pending = [pool.submit(compile_entry, root, m, cache, compiler) for m in batch]
+            try:
+                for model, future in zip(batch, pending):
+                    yield model, future.result()
+            finally:
+                for future in pending:
+                    future.cancel()
+
+
+def write_gallery(root, folder, jar, models, lightmap_telemetry=False, cache=None, jobs=1, ray_steps=900):
     reports, catalog = [], ""
     mesh=any(model.options.get("backend","ray")=="mesh" for model in models)
     with ZipFile(folder / PACK, "w") as archive:
@@ -341,14 +420,7 @@ def write_gallery(root, folder, jar, models, lightmap_telemetry=False):
         put(archive, FONT + "space.json", SPACE)
         for path, data in control_assets():
             put(archive, path, data)
-        for model in models:
-            path = root / model.options["file"]
-            try:
-                image, meta, space = convert(path, model.options)
-                assets, bounds = world.assets(model.tag, image.size, space, model.options)
-            except Exception as error:
-                raise ValueError(f"{path.name} → {error}") from error
-            data = png(image)
+        for model, (data, meta, assets, bounds, timing) in compile_gallery(root, models, cache, jobs):
             put(archive, f"{SPRITES}{model.tag}.png", data)
             for name, value in assets.items():
                 put(archive, name, value)
@@ -357,7 +429,7 @@ def write_gallery(root, folder, jar, models, lightmap_telemetry=False):
             clips = [re.sub(r"[\t\r\n,]", " ", a["name"]) for a in meta["animations"]]
             catalog += model.tsv(clips, max(.001, round(bounds[1][1] - bounds[0][1], 3)), meta["animations"])
             print(f"{model.tag:16} {model.label}  {meta['format']}  {meta['primitives']} 图元  {meta['instances']} 实例  "
-                  f"{image.width}×{image.height}  {len(data) / 1024:.1f} KiB  {meta['seconds']:.2f} s")
+                  f"{meta['size'][0]}×{meta['size'][1]}  {len(data) / 1024:.1f} KiB  {timing}", flush=True)
             for note in meta["warnings"][:4]:
                 print("   提示", note)
         outfits = []
@@ -369,8 +441,8 @@ def write_gallery(root, folder, jar, models, lightmap_telemetry=False):
                 print("   提示", note)
         if outfits:
             put(archive, wardrobe.FONT, {"providers": [wardrobe.provider(row) for row in outfits]})
-        put(archive, MANIFEST, shader_info(root / "pack/shaders",lightmap_telemetry,mesh))
-        for name, source in shader_sources(jar, root / "pack/shaders",lightmap_telemetry,mesh):
+        put(archive, MANIFEST, shader_info(root / "pack/shaders",lightmap_telemetry,mesh,ray_steps))
+        for name, source in shader_sources(jar, root / "pack/shaders",lightmap_telemetry,mesh,ray_steps):
             put(archive, name, source)
     with ZipFile(folder / PACK) as archive:
         module_assets = {name: archive.read(name) for name in archive.namelist() if name.startswith("assets/modelui/")}
@@ -379,7 +451,7 @@ def write_gallery(root, folder, jar, models, lightmap_telemetry=False):
             entry=module_assets[INCLUDE + "entry_item_fragment.glsl"]
             module_assets[INCLUDE + "entry_item_fragment.glsl"] = entry if entry.startswith(prefix) else prefix+entry
             module_assets[CORE + "lightmap.fsh"] = archive.read(CORE + "lightmap.fsh")
-        composer.write_module(folder / MODULE, shader_info(root / "pack/shaders",lightmap_telemetry,mesh),
+        composer.write_module(folder / MODULE, shader_info(root / "pack/shaders",lightmap_telemetry,mesh,ray_steps),
                               module_assets, vanilla_sources(jar,mesh))
     (folder / CATALOG).write_text(catalog + wardrobe.tsv(outfits), encoding="utf8")
     (folder / REPORT).write_text(json.dumps(reports + outfits, ensure_ascii=False, indent=2), encoding="utf8")
@@ -396,6 +468,11 @@ def validate_artifacts(folder: Path) -> None:
     lines = (folder / CATALOG).read_text("utf8").splitlines()
     need([line.split("\t")[:3] for line in lines[: len(models)]] == [[m.tag, m.label, m.sprite] for m in models]
          and "\n".join(lines[len(models):]) == wardrobe.tsv(outfits).rstrip("\n"), "清单与模型报告不匹配")
+    for model, row, line in zip(models, reports, lines):
+        clips = [re.sub(r"[\t\r\n,]", " ", a["name"]) for a in row["animations"]]
+        low, high = row["world_bounds"]
+        height = max(.001, round(high[1] - low[1], 3))
+        need(model.tsv(clips, height, row["animations"]).rstrip("\n") == line, f"{model.tag} 动作或高度不匹配")
     with ZipFile(folder / PACK) as archive:
         need(archive.testzip() is None, "ZIP 校验失败")
         expected = {"pack.mcmeta", FONT + "space.json"}
@@ -474,13 +551,24 @@ def check_tile(pixels, row, path):
     need(encode.HEAD_ROWS < art < height and (pixels[:art, :, 3] == 255).all(), f"{path} 数据区含透明像素")
 
 
+def build_receipt(folder):
+    receipt = {}
+    for name in ARTIFACTS:
+        with (folder / name).open("rb") as stream:
+            receipt[name] = file_digest(stream, "sha256").hexdigest()
+    with (folder / PACK).open("rb") as stream:
+        receipt["sha1"] = file_digest(stream, "sha1").hexdigest()
+    return receipt
+
+
 def publish(folder, output):
     """Restore earlier files if one of the Windows replacements is refused."""
     previous = folder / "previous"
     previous.mkdir()
     replaced = []
     try:
-        for name in ARTIFACTS:
+        names = (*ARTIFACTS, "build.json") if (folder / "build.json").is_file() else ARTIFACTS
+        for name in names:
             target = output / name
             if target.exists():
                 shutil.copy2(target, previous / name)
@@ -509,7 +597,8 @@ def find_client(root, jar=None):
     return found
 
 
-def build(root=ROOT, *, output=None, jar=None, lightmap_telemetry=False):
+def build(root=ROOT, *, output=None, jar=None, lightmap_telemetry=False, cache=None, jobs=1,
+          ray_steps=900, receipt=False):
     output = Path(output or root)
     jar = find_client(root, jar)
     models = catalog_entries(make_catalog(root))
@@ -518,8 +607,10 @@ def build(root=ROOT, *, output=None, jar=None, lightmap_telemetry=False):
     output.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output, prefix=".modelui-") as temp:
         stage = Path(temp)
-        write_gallery(root, stage, jar, models, lightmap_telemetry)
+        write_gallery(root, stage, jar, models, lightmap_telemetry, cache, jobs, ray_steps)
         validate_artifacts(stage)
+        if receipt:
+            (stage / "build.json").write_text(json.dumps(build_receipt(stage), sort_keys=True), "utf8")
         publish(stage, output)
     print("已保存", len(models), "款模型，资源包与清单位于", output)
 
@@ -534,16 +625,25 @@ def main():
                         help="实验性 lightmap alpha 旁路，供 OpenGL/Vulkan 数据验证")
     parser.add_argument("--native-only", action="store_true",
                         help="仅生成不含任何核心着色器的 Native 静态模型 ZIP，可配合 --output 指定文件")
+    parser.add_argument("--ray-steps", type=int, default=900, help="Ray BVH 节点遍历上限 900–8192")
+    parser.add_argument("--cache", type=Path, help="按模型缓存编译后的数据图和物品定义")
+    parser.add_argument("--jobs", type=int, default=1, help="并行模型数，默认 1")
+    parser.add_argument("--receipt", action="store_true", help="为插件暂存目录写入完整性清单")
     args = parser.parse_args()
     try:
         if args.native_only:
             output=build_native_only(output=args.output)
             print("已保存 Native 资源包",output)
         elif args.check:
-            validate_artifacts(args.output)
+            folder = args.output or ROOT
+            validate_artifacts(folder)
+            if args.receipt:
+                need(json.loads((folder / "build.json").read_text("utf8")) == build_receipt(folder),
+                     "构建回执与制品不匹配")
             print("资源包、清单和转换报告校验通过")
         else:
-            build(output=args.output, jar=args.jar, lightmap_telemetry=args.lightmap_telemetry)
+            build(output=args.output, jar=args.jar, lightmap_telemetry=args.lightmap_telemetry,
+                  cache=args.cache, jobs=args.jobs, ray_steps=args.ray_steps, receipt=args.receipt)
     except (OSError, BadZipFile, ValueError, KeyError, TypeError) as error:
         parser.error(str(error))
 

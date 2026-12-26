@@ -87,6 +87,41 @@ public final class ExtensionApiTest {
         check(PlaybackMath.at(new AnimationInfo(0, "old", 0, DisplayAnimation.Playback.DEFAULT),
             DisplayAnimation.standard(0), 0, 20).progress() == 0, "old catalog lacks timing");
 
+        for (long ticks : new long[]{24001, 48001, 24_000L * 90000 + 2}) {
+            check(PlaybackMath.at(two, DisplayAnimation.once(0), 0, ticks).finished(), "ONCE stays finished");
+            check(PlaybackMath.at(two, DisplayAnimation.holding(0), 0, ticks).progress() == 1, "HOLD stays held");
+        }
+        for (var speed : DisplayAnimation.Speed.values()) {
+            if (speed == DisplayAnimation.Speed.PAUSED) continue;
+            var choice = new DisplayAnimation(0, speed, DisplayAnimation.Playback.LOOP, 0);
+            var clip = new AnimationInfo(0, "odd", 307200.0 / 73129, DisplayAnimation.Playback.LOOP);
+            for (long now : new long[]{23960, 24000, 48002, 24000L * 90001 + 17}) {
+                var wire = PlaybackMath.carrier(clip, choice, 0, now);
+                double x = Math.floorMod(now - wire.tag().start(), 24000) * speed.factor() / 20 / clip.seconds();
+                double diff = x - PlaybackMath.at(clip, choice, 0, now).progress();
+                check(Math.abs(diff - Math.rint(diff)) <= .501 * speed.factor() / 20 / clip.seconds(), "phase correction");
+                check(wire.next() > now, "correction deadline");
+            }
+        }
+        check(PlaybackMath.carrier(two, DisplayAnimation.holding(0), 0, 40).tag().start() == WorldTag.PHASES, "held endpoint");
+        check(PlaybackMath.carrier(two, DisplayAnimation.once(0), 0, 40).tag().speed() == WorldTag.PAUSED, "once pinned");
+        var dayLoop = new AnimationInfo(0, "day", 1200, DisplayAnimation.Playback.LOOP);
+        var aligned = PlaybackMath.carrier(dayLoop, DisplayAnimation.looping(0), 100, 48100);
+        check(aligned.next() == Long.MAX_VALUE && aligned.tag().speed() != WorldTag.PAUSED, "aligned day stays moving");
+        var verySlow = new AnimationInfo(0, "long", 2400, DisplayAnimation.Playback.HOLD);
+        var sparse = PlaybackMath.carrier(verySlow, DisplayAnimation.standard(0), 0, 24000);
+        check(sparse.next() == 24020 && sparse.tag().speed() == WorldTag.PAUSED, "long hold correction");
+        check(PlaybackMath.carrier(verySlow, DisplayAnimation.standard(0), 0, 48001).tag().start() == WorldTag.PHASES,
+            "long hold pinned after two wraps");
+        long before = 48113, elapsed = before - 7;
+        double phase = PlaybackMath.at(two, DisplayAnimation.looping(0), 7, before).progress();
+        var frozen = DisplayAnimation.paused(0, phase);
+        check(PlaybackMath.at(two, frozen, before, before + 99999).progress() == phase, "pause across wraps");
+        long destination = 11;
+        var rebased = PlaybackMath.at(two, DisplayAnimation.looping(0), destination - elapsed, destination);
+        check(rebased.progress() == phase && rebased.elapsedSeconds() == elapsed / 20.0, "resume in younger world");
+        ((ModelUIServiceImpl) service).close();
+        try { service.models(); check(false, "retired API"); } catch (IllegalStateException expected) { ++checks; }
         System.out.println("Extension API: " + checks + " checks");
     }
 

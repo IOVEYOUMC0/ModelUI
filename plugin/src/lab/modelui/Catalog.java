@@ -43,6 +43,7 @@ final class Catalog {
         }
 
         Model {
+            clips = List.copyOf(clips);
             motions = List.copyOf(motions);
             if (motions.size() != clips.size()) throw new IllegalArgumentException("动作数量与时长数量不一致");
         }
@@ -68,11 +69,15 @@ final class Catalog {
     private static final List<Model> DEFAULTS = List.of(
         builtin("courier", "铜翼信使"), builtin("manta", "星潮鳐"), builtin("lantern", "暖光提灯"));
     private static final Outfit SKIN = new Outfit("none", "原皮肤", 0);
+    private final java.util.Map<String, Integer> index;
     private final List<Model> models;
     private final List<Outfit> outfits;
 
     private Catalog(List<Model> models, List<Outfit> outfits) {
         this.models = List.copyOf(models);
+        var ids = new java.util.HashMap<String, Integer>();
+        for (int i = 0; i < models.size(); i++) ids.put(models.get(i).id().toLowerCase(Locale.ROOT), i);
+        index = java.util.Map.copyOf(ids);
         this.outfits = List.copyOf(outfits);
     }
 
@@ -80,8 +85,23 @@ final class Catalog {
         return new Model(id, name, Key.key(PreviewViews.NAMESPACE, FOLDER + id), List.of(), 0);
     }
 
+    static Catalog defaults() { return new Catalog(DEFAULTS, List.of(SKIN)); }
+
+    static Catalog strict(Path file) throws IOException {
+        if (!Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("Missing catalog " + file);
+        List<String> errors = new ArrayList<>();
+        Catalog value = read(file, errors::add, true);
+        if (!errors.isEmpty()) throw new IOException(errors.getFirst());
+        return value;
+    }
+
     static Catalog load(Path file, Consumer<String> warn) {
-        if (Files.notExists(file)) return new Catalog(DEFAULTS, List.of(SKIN));
+        return read(file, warn, false);
+    }
+
+    private static Catalog read(Path file, Consumer<String> warn, boolean strict) {
+        if (!strict && Files.notExists(file)) return defaults();
         List<Model> entries = new ArrayList<>();
         List<Outfit> outfits = new ArrayList<>(List.of(SKIN));
         Set<Object> seen = new HashSet<>();
@@ -208,6 +228,7 @@ final class Catalog {
         return -1;
     }
 
+    boolean sameAs(Catalog other) { return models.equals(other.models) && outfits.equals(other.outfits); }
     int size() { return models.size(); }
     int looks() { return outfits.size(); } // includes the unequipped skin
     Outfit outfit(int index) { return outfits.get(Math.floorMod(index, looks())); }
@@ -217,5 +238,5 @@ final class Catalog {
     int step(int index, int delta) { return Math.floorMod(index + delta, size()); }
     String counter(int index) { return (step(index, 0) + 1) + " / " + size(); }
     List<String> ids() { return models.stream().map(Model::id).toList(); }
-    int find(String id) { return find(models, id); }
+    int find(String id) { return id == null ? -1 : index.getOrDefault(id.toLowerCase(Locale.ROOT), -1); }
 }

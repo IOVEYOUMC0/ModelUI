@@ -152,6 +152,7 @@ ModelUI-Lab 会扩展 Minecraft 核心着色器。对于修改相同着色器的
 - Native 后端支持静止盒子和 26.3 方块元素的 Euler 旋转，不能表示三角面、骨骼旋转缩放、剪切、动画和翻页贴图。
 - lightmap alpha 数据旁路是默认关闭的实验构建选项，仍需 OpenGL 与 Vulkan 客户端验证。
 - 新增模型及动画资源仍需要构建并加载资源包。
+- 生产转换与 `/modelui convert` 使用内置 Java 编译器，不再要求 Python、NumPy、Pillow 或客户端 JAR。Python 仍作为可选参考实现；当前迁移边界见 [Java 编译器](docs/JAVA_COMPILER.md)。
 - 运行时参数受原版客户端可用数据通道限制。
 - 服务端不能获得任意连续的鼠标坐标。Dialog 悬停提示留在客户端，交互状态由工作室图标命中推算。
 - 低端 GPU 及不同硬件环境仍需进一步测试。
@@ -180,6 +181,7 @@ ModelUI-Lab 会扩展 Minecraft 核心着色器。对于修改相同着色器的
 - [渲染后端与 Iris 兼容层级](docs/RENDER_BACKENDS.md)
 - [后端性能与资源记录](docs/PERFORMANCE.md)
 - [外部插件 API](docs/PLUGIN_API.md)
+- [Java 编译器、CLI 与迁移边界](docs/JAVA_COMPILER.md)
 - [命令与插件模块](docs/COMMANDS.md)
 - [Dialog 交互与字体渲染模型](docs/INTERACTION_MODEL.md)
 

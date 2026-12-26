@@ -268,8 +268,8 @@ class NativeBackendTest(unittest.TestCase):
             encode.encode(model, ir.build_motions(model, options), options)
         model, _, _ = cube("native")
         model.bones[0].rotation = (10, 0, 0)
-        with self.assertRaisesRegex(ValueError, "骨骼旋转"):
-            encode.encode(model, ir.build_motions(model, options), options)
+        _, _, space = encode.encode(model, ir.build_motions(model, options), options)
+        self.assertAlmostEqual(space["native_model"]["elements"][0]["rotation"]["x"], 10)
 
     def test_native_preserves_item_rotation_uv_rotation_and_multiple_materials(self):
         model, _, _ = cube("native")
@@ -296,18 +296,20 @@ class NativeBackendTest(unittest.TestCase):
             (root/"models/box.bbmodel").write_text(json.dumps(project()),"utf8")
             (root/"models/box.ui.json").write_text(json.dumps(
                 {"id":"box","name":"Box","backend":"native"}),"utf8")
+            (root/"models/ray.bbmodel").write_text(json.dumps(project()),"utf8")
             output=root/"native.zip"
             with contextlib.redirect_stdout(io.StringIO()):
                 make_pack.build_native_only(root,output)
             with ZipFile(output) as archive:
                 names=archive.namelist()
                 self.assertFalse(any("shaders/" in name for name in names))
+                self.assertFalse(any(name.endswith("ray.png") for name in names))
                 self.assertTrue(any(name.endswith("box.png") for name in names))
                 self.assertTrue(any("/models/item/box.json" in name for name in names))
                 self.assertTrue(any("/items/box.json" in name for name in names))
                 sprite=next(name for name in names if name.endswith("box.png"))
                 with Image.open(io.BytesIO(archive.read(sprite))) as art:
-                    self.assertEqual(art.width,64)
+                    self.assertLess(art.width,64)
                     self.assertLess(art.height,12)
                     self.assertNotEqual(tuple(art.getpixel((0,0))[:3]),encode.MAGIC[0])
                 shape=json.loads(archive.read(next(name for name in names if "/models/item/box.json" in name)))
@@ -332,6 +334,30 @@ class NativeBackendTest(unittest.TestCase):
         self.assertFalse(result["within_limit"])
         self.assertEqual(result["policy"]["update_ticks"],4)
         self.assertEqual(result["transform_updates_per_second"],5)
+
+
+    def test_grouping_offsets_knots_visibility_and_clip_changes(self):
+        model, _, _ = cube("native")
+        import copy
+        model.bones.append(ir.Bone("other"))
+        model.cubes.append(copy.deepcopy(model.cubes[0]))
+        model.cubes[1].bone = 1
+
+        def motion(delta=0, pulse=False, hidden=False):
+            def sample(t):
+                p = np.broadcast_to(np.eye(4)[:3], (len(t), 2, 3, 4)).copy()
+                p[:, :, 0, 3] = t[:, None]
+                p[:, 1, 0, 3] += 42 + delta + pulse * (abs(t-.123) < .0001)
+                v = np.ones((len(t), 2), bool)
+                if hidden:
+                    v[:, 1] = t < .123
+                return p, v
+            return ir.Motion("clip", 1, "loop", sample, (.123,), (.123,))
+
+        shared = native_dynamic.plan(model, [motion()], {"update_hz": 13})
+        self.assertEqual((shared["entities"], shared["transform_updates_per_second"]), (1, 10))
+        for motions in ([motion(pulse=True)], [motion(hidden=True)], [motion(), motion(3)]):
+            self.assertEqual(native_dynamic.plan(model, motions)["entities"], 2)
 
 
 class TelemetryTest(unittest.TestCase):

@@ -31,14 +31,18 @@ public final class PreviewSessions implements Listener {
     private final Catalog catalog;
     private final Map<UUID, Page> dialogs = new HashMap<>();
 
-    PreviewSessions(Plugin plugin, Catalog catalog) {
+    private final PackPublisher packs;
+    private boolean retired;
+
+    PreviewSessions(Plugin plugin, Catalog catalog, PackPublisher packs) {
+        this.packs = packs;
         this.plugin = plugin;
         this.catalog = catalog;
     }
 
     void closeAll() {
         for (Player player : Bukkit.getOnlinePlayers()) {
-            if (dialogs.containsKey(player.getUniqueId())) player.closeDialog();
+            // No Paper API identifies a later dialog opened by another plugin.
             if (player.getOpenInventory().getTopInventory().getHolder() instanceof Menu) {
                 player.closeInventory();
             }
@@ -47,11 +51,17 @@ public final class PreviewSessions implements Listener {
     }
 
     void unregister() {
-        closeAll();
+        retired = true;
+        dialogs.clear();
         HandlerList.unregisterAll(this);
+        closeAll();
     }
 
     void show(Player player, Target target) {
+        if (retired || !packs.ready(player)) {
+            player.sendMessage("请先成功加载当前版本的模型资源包。");
+            return;
+        }
         UUID owner = player.getUniqueId();
         Page previous = dialogs.remove(owner);
         boolean inMenu = player.getOpenInventory().getTopInventory().getHolder() instanceof Menu;
@@ -84,13 +94,14 @@ public final class PreviewSessions implements Listener {
 
     void camera(Player player, Target target, PreviewCamera camera) {
         if (player.getOpenInventory().getTopInventory().getHolder() instanceof Menu) player.closeInventory();
+        if (retired || !packs.ready(player)) return;
         Page page = new Page(target, camera);
         player.showDialog(camera.dialog(player, catalog, page));
         dialogs.put(player.getUniqueId(), page);
     }
 
     void stop(Player player) {
-        if (dialogs.remove(player.getUniqueId()) != null) player.closeDialog();
+        dialogs.remove(player.getUniqueId()); // May have been superseded by another plugin.
     }
 
     @EventHandler public void dialogClick(PlayerCustomClickEvent event) {
@@ -102,7 +113,7 @@ public final class PreviewSessions implements Listener {
             Player player = game.getPlayer();
             UUID owner = player.getUniqueId();
             Page page = dialogs.get(owner);
-            if (page == null || !player.isOnline()) return;
+            if (retired || page == null || !player.isOnline() || !packs.ready(player)) return;
             Action action = page.action(key.value());
             if (action == null) return;
             Target current = page.target();
@@ -132,7 +143,7 @@ public final class PreviewSessions implements Listener {
         if (target == null) return;
         menu.pending = true;
         Bukkit.getScheduler().runTask(plugin, () -> {
-            if (!player.isOnline() || player.getOpenInventory().getTopInventory().getHolder() != menu) return;
+            if (retired || !packs.ready(player) || !player.isOnline() || player.getOpenInventory().getTopInventory().getHolder() != menu) return;
             menu.pending = false;
             if (!player.hasPermission(ModelUIPermissions.PREVIEW)) player.closeInventory();
             else show(player, target);

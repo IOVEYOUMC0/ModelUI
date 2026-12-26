@@ -10,8 +10,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Finds the shaders which a 26.3 client would really use, puts the renderer into them and returns a plan. Nothing is
@@ -21,7 +19,6 @@ public final class Composer {
     /** Our files live in an overlay of their own. This file in it remembers what was written. */
     static final String RECORD = "modelui.json";
     private static final String CORE = "assets/minecraft/shaders/";
-    private static final Pattern EXTENSION = Pattern.compile("(?m)^\\s*#extension\\s+([A-Za-z0-9_]+)\\s*:\\s*(require|enable|warn|disable)\\b");
 
     private final Module module;
     private final Adapter adapter;
@@ -100,12 +97,20 @@ public final class Composer {
         for (String name : before.active(adapter)) if (!name.equals(adapter.overlay)) layers.add(name + "/");
         View view = new View(root, layers, report);
         Map<String, String> texts = compose(view, report);
+        if (partial && (!texts.containsKey("core/item.vsh") || !texts.containsKey("core/rendertype_outline.vsh"))) {
+            texts.keySet().removeIf(k -> !k.startsWith("core/text."));
+            report.rows.replaceAll(row -> row.program().equals("core/text") || !row.composed() ? row :
+                new Report.Row(row.program(), row.origins(), row.bindings(), List.of(Problem.warning("dependency",
+                    row.program(), "物品与描边管线必须一起接入", "修复另一条管线后重试")), false));
+        }
         if (texts.isEmpty() || report.failed() && !partial) return new Plan(report, null, List.of(), false);
 
         String home = adapter.overlay + "/";
         Map<String, byte[]> files = new TreeMap<>();
         texts.forEach((name, text) -> files.put(home + CORE + name, Shaderc.utf8(text)));
         for (var asset : module.assets.entrySet()) {
+            if (!texts.containsKey("core/item.vsh") && (asset.getKey().startsWith("assets/modelui/items/")
+                || asset.getKey().startsWith("assets/modelui/models/"))) continue;
             String layer = view.where(asset.getKey());
             // The pack may already carry the models, for instance when a server merged the module on its own.
             if (layer == null || !java.util.Arrays.equals(Files.readAllBytes(root.resolve(layer + asset.getKey())), asset.getValue())) files.put(home + asset.getKey(), asset.getValue());
@@ -189,7 +194,8 @@ public final class Composer {
                 texts[s] = layer == null ? module.vanilla(name) : view.read(CORE + name);
                 origins.put(name.substring(name.indexOf('/') + 1), layer == null ? "原版" : layer.isEmpty() ? "资源包" : layer);
             }
-            List<Problem> found = Injector.inspect(adapter, program, texts, source);
+            List<Problem> found = new ArrayList<>(Injector.inspect(adapter, program, texts, source));
+            extensions(program, program.name() + ".vsh", texts[0], source, found, true);
             if (!trouble.isEmpty()) throw trouble.getFirst();
             if (compiler != null && found.stream().noneMatch(p -> p.level() == Problem.Level.ERROR)) {
                 found = new ArrayList<>(found);
@@ -198,6 +204,7 @@ public final class Composer {
             }
             report.rows.add(new Report.Row(program.name(), origins, Map.of(), found, found.stream().noneMatch(p -> p.level() == Problem.Level.ERROR)));
         }
+        lightmap(view, source, report, true);
         compiled(report, compiled);
         return report;
     }
@@ -322,10 +329,15 @@ public final class Composer {
                 origins.put(name.substring(name.indexOf('/') + 1), layer == null ? "原版" : layer.isEmpty() ? "资源包" : layer);
                 String clean = Injector.strip(base[s]);
                 if (clean == null) early.add(Problem.error("injected", name, "含有被改动过的 ModelUI 接入代码", "改用接入前的原始文件"));
-                else base[s] = extensions(name,clean,early);
+                else base[s] = extensions(program, name, clean, source, early, false);
             }
             Injector.Pair pair = early.isEmpty() ? Injector.compose(adapter, program, base[0], base[1], source) : new Injector.Pair(null, null, Map.of(), early);
             if (!trouble.isEmpty()) throw trouble.getFirst();
+            if (!pair.failed()) {
+                List<Problem> scope = new ArrayList<>();
+                extensions(program, program.name() + ".vsh", pair.vertex(), source, scope, true);
+                if (!scope.isEmpty()) pair = new Injector.Pair(null, null, pair.bindings(), scope);
+            }
             if (!pair.failed() && compiler != null) {
                 List<Problem> found = compile(program, base, pair, source);
                 compiled += program.variants().size();
@@ -341,16 +353,43 @@ public final class Composer {
                 out.put(program.name() + ".fsh", pair.fragment());
             }
         }
+        if (module.lightmap != null && out.containsKey("core/item.fsh") && lightmap(view, source, report, false))
+            out.put("core/lightmap.fsh", module.lightmap);
         compiled(report, compiled);
         return out;
     }
 
-    /**
-     * Adds optional GLSL extensions from module.json after #version. Existing require/enable/warn
-     * declarations already cover the need and are left alone. An explicit disable is a conflict:
-     * silently re-enabling it or emitting duplicate declarations would make the result driver-dependent.
-     */
-    private String extensions(String name, String text, List<Problem> problems) {
+    /** Telemetry owns alpha. Only the original 26.3 stage and this exact patch are safe inputs. */
+    private boolean lightmap(View view, Preprocessor.Includes source, Report report, boolean verify) throws IOException {
+        if (module.lightmap == null) return true;
+        String name = "core/lightmap.fsh";
+        String base = module.vanilla(name);
+        String actual = view == null ? null : view.read(CORE + name);
+        String patch = module.lightmap;
+        String marker = "    fragColor = vec4(color, 1.0);";
+        String replacement = "    fragColor = vec4(color, labLightmapByte());";
+        String entry = "void main() {\n    // Calculate block";
+        if (base != null) base = base.replace("\r\n", "\n");
+        if (actual != null) actual = actual.replace("\r\n", "\n");
+        int start = patch.indexOf("\nfloat labLightmapValue(int index) {"), end = patch.indexOf(entry);
+        if (base == null || start < 0 || end <= start || !patch.contains(replacement)
+            || !base.equals((patch.substring(0, start) + patch.substring(end)).replace(replacement, marker))
+            || !patch.equals(actual) && (verify || actual != null && !base.equals(actual))) {
+            report.general.add(Problem.error("lightmap", name, "光图与原版或旁路补丁不匹配，拒绝覆盖", "关闭 lightmap telemetry 后重新构建"));
+            return false;
+        }
+        if (compiler != null) for (var device : Shaderc.DEVICES) {
+            String error = compiler.compile(name, patch, false, device, source);
+            if (!error.isEmpty()) {
+                report.general.add(Problem.error("compile-lightmap", name, error, "检查光图和 include"));
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private String extensions(Adapter.Program program, String name, String text, Preprocessor.Includes includes,
+                              List<Problem> problems, boolean verify) {
         Object all = module.info.get("extensions");
         if (all == null) return text;
         if (!(all instanceof Map<?, ?> byFile)) {
@@ -363,23 +402,29 @@ public final class Composer {
             problems.add(Problem.error("module", Module.INFO, "extensions." + name + " 应为数组", "重新生成模块包"));
             return text;
         }
-        Map<String, String> existing = new LinkedHashMap<>();
-        Matcher match = EXTENSION.matcher(text);
-        while (match.find()) existing.putIfAbsent(match.group(1), match.group(2));
+        List<Map<String, String>> scopes = new ArrayList<>();
+        for (var variant : program.variants()) for (var device : Shaderc.DEVICES) {
+            Map<String, String> macros = new LinkedHashMap<>(variant.defines());
+            macros.putAll(device);
+            var p = Preprocessor.run(text, name, macros, includes);
+            if (!verify) scopes.add(p.extensions);
+            else if (p.rasterScope != null) scopes.add(p.rasterScope);
+        }
         StringBuilder add = new StringBuilder();
-        for (Object value : names) {
-            if (!(value instanceof String extension) || !extension.matches("[A-Za-z0-9_]+")) {
-                problems.add(Problem.error("module", Module.INFO, "扩展名无效 " + value, "重新生成模块包"));
+        for (Object value : new java.util.LinkedHashSet<>(names)) {
+            if (!(value instanceof String ext) || !ext.matches("GL_KHR_shader_subgroup_(basic|ballot)")) {
+                problems.add(Problem.error("module", Module.INFO, "不支持的扩展 " + value, "重新生成模块包"));
                 continue;
             }
-            String mode = existing.get(extension);
-            if ("disable".equals(mode)) {
-                problems.add(Problem.error("extension", name, "目标着色器显式禁用了 " + extension,
-                    "移除原有的 #extension " + extension + " : disable 后再合成"));
-            } else if (mode == null) {
-                add.append("#extension ").append(extension).append(" : enable\n");
-                existing.put(extension, "enable");
+            boolean missing = false, disabled = false;
+            for (var scope : scopes) {
+                String mode = scope.getOrDefault(ext, scope.get("all"));
+                disabled |= "disable".equals(mode);
+                missing |= mode == null;
             }
+            if (disabled || verify && missing) problems.add(Problem.error("extension", name, "目标着色器显式禁用或未启用 " + ext,
+                "检查 #extension 和有效条件分支"));
+            else if (missing) add.append("#extension ").append(ext).append(" : enable\n");
         }
         if (add.isEmpty()) return text;
         int lineEnd = text.indexOf('\n');

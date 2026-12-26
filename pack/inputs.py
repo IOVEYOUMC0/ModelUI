@@ -1,6 +1,19 @@
 """Shared limits and local input conventions for the offline model readers."""
 
 import json
+from contextvars import ContextVar
+
+input_digest = ContextVar("input_digest", default=None)
+
+
+def read_bytes(path):
+    data = path.read_bytes()
+    digest = input_digest.get()
+    if digest is not None:
+        digest.update(len(data).to_bytes(8, "big"))
+        digest.update(data)
+    return data
+
 import math
 
 
@@ -25,7 +38,7 @@ def vec(a):
 
 def read_doc(file):
     need(file.stat().st_size < 32 * 1024 * 1024, "单个工程不可超过 32 MiB")
-    doc = json.loads(file.read_text(encoding="utf-8-sig"))
+    doc = json.loads(read_bytes(file).decode("utf-8-sig"))
     need(isinstance(doc, dict), f"{file.name} 需要 JSON 对象")
     return doc
 

@@ -40,6 +40,9 @@ final class CraftEngineShaders implements Listener {
     /** The pack of the last run and what has to be in it. Other workflows may write packs without us. */
     private record Written(Path pack, Composer composer) { }
     private volatile Written last;
+    private volatile java.util.function.Supplier<Module> source = () -> null;
+
+    void source(java.util.function.Supplier<Module> source) { this.source = source; }
     /** LWJGL unpacks its libraries each time it is loaded, so one compiler per folder stays until the plugin stops. */
     private final Map<Path, Shaderc> compilers = new ConcurrentHashMap<>();
 
@@ -89,13 +92,14 @@ final class CraftEngineShaders implements Listener {
         return file;
     }
 
-    private void compose(Path pack, Conflict conflict, List<String> adapters, String libraries) throws IOException {
+    private synchronized void compose(Path pack, Conflict conflict, List<String> adapters, String libraries) throws IOException {
         last = null;
         List<String> texts = new ArrayList<>();
         for (String name : adapters) texts.add(Files.readString(inside(name)));
         Shaderc compiler = compiler(libraries);
         if (compiler == null && !libraries.isEmpty()) log.warning(libraries + " 里没有可用的 LWJGL，跳过编译验证");
-        Composer composer = new Composer(Module.open(inside(MODULE)), texts, compiler);
+        Module built = source.get();
+        Composer composer = new Composer(built != null ? built : Module.open(inside(MODULE)), texts, compiler);
         Plan plan = composer.inject(pack, conflict == Conflict.PARTIAL);
         if (!plan.ready()) {
             String text = "ModelUI 着色器没有写入资源包\n" + plan.report();
@@ -117,7 +121,8 @@ final class CraftEngineShaders implements Listener {
         return compiler;
     }
 
-    void close() {
+    synchronized void close() {
+        source = () -> null;
         for (Shaderc compiler : compilers.values()) try {
             compiler.close();
         } catch (IOException error) {

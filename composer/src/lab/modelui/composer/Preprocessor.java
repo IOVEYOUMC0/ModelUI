@@ -61,6 +61,8 @@ final class Preprocessor {
     final List<String> failures = new ArrayList<>();
     /** Every name the source itself defines or undefines, with the file which did so last. */
     final Map<String, String> touched = new HashMap<>();
+    final Map<String, String> extensions = new LinkedHashMap<>();
+    Map<String, String> rasterScope;
     int version;
     private boolean flooded;
     String profile = "";
@@ -148,6 +150,7 @@ final class Preprocessor {
                 if (source == null) failures.add(name.at() + " 找不到 include " + id);
                 else if (depth >= DEPTH) failures.add(name.at() + " include 嵌套过深 " + id);
                 else {
+                    if (id.equals("modelui:raster.glsl")) rasterScope = Map.copyOf(extensions);
                     included.add(id);
                     file(Token.read(source, id, continued), depth + 1);
                 }
@@ -158,7 +161,19 @@ final class Preprocessor {
                 predefine(name);
             }
             case "error" -> failures.add(name.at() + " 触发 #error");
-            case "extension", "pragma", "line" -> { }
+            case "extension" -> {
+                if (rest.size() != 3 || !rest.get(1).is(":")) {
+                    failures.add(name.at() + " invalid #extension");
+                    return;
+                }
+                String key = rest.getFirst().text(), mode = rest.getLast().text();
+                if (!Set.of("enable", "disable", "require", "warn").contains(mode)
+                    || key.equals("all") && !Set.of("disable", "warn").contains(mode))
+                    failures.add(name.at() + " invalid extension behavior " + mode);
+                if (key.equals("all")) extensions.clear();
+                extensions.put(key, mode);
+            }
+            case "pragma", "line" -> { }
             default -> failures.add(name.at() + " 26.3 不认识的指令 #" + name.text());
         }
     }

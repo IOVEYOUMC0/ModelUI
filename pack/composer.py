@@ -64,6 +64,8 @@ def vanilla(jar):
     """What a module needs from the client jar, by its name in the module."""
     with ZipFile(jar) as archive:
         names = [n for n in archive.namelist() if n.startswith(INCLUDE) and n.endswith(".glsl")] + [CORE + n for n in NAMES]
+        if CORE + "lightmap.fsh" in archive.namelist():
+            names.append(CORE + "lightmap.fsh")
         return {VANILLA + name.removeprefix("assets/minecraft/shaders/"): archive.read(name) for name in names}
 
 

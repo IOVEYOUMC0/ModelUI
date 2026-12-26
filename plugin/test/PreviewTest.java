@@ -349,11 +349,11 @@ public final class PreviewTest {
         check(angle.rotate() && angle.degrees() == 345 && angle.percent() == 100, "direct yaw wraps");
         PreviewCamera zoom = angle.axis(false).step(12);
         check(!zoom.rotate() && zoom.angle() == 23 && zoom.percent() == 220, "direct zoom reaches maximum");
-        check(zoom.step(1).percent() == 210 && zoom.step(16).percent() == 60, "zoom round trip");
+        check(zoom.step(1).percent() == 220 && zoom.step(-32).percent() == 60, "zoom clamps");
         check(start.apply(Action.YAW_LEFT).equals(start.axis(true).step(-1))
             && start.apply(Action.ZOOM_IN).equals(start.axis(false).step(1))
             && start.apply(Action.TURN) == null, "direct action mapping");
-        check(start.step(32).equals(start) && angle.step(24).equals(angle), "periods");
+        check(start.step(32).percent() == 220 && angle.step(24).equals(angle), "periods");
         var slim = new Wardrobe.Look(2, 3, true);
         check(PreviewCamera.start(new Target(View.PLAYER, 1).pose(slim)).angle() == 12, "player starts facing back");
     }

@@ -1,7 +1,9 @@
 // Nearest surface along a ray through one instance, in data space. Independent of the
 // carrier: GUI and world fragments only differ in how they build the ray.
 #define LAB_STACK 28    // one entry for each level of both trees, encode.py checks it
+#ifndef LAB_STEPS
 #define LAB_STEPS 900
+#endif
 #define LAB_LEAF 3      // the largest leaf of bvh.build, a larger count is damaged data
 #define LAB_TIE .003    // across the surface, so the winner does not depend on the view
 #define LAB_REACH .03   // the most it may be along the ray

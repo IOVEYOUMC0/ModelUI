@@ -63,6 +63,13 @@ class BackendGpuTest(unittest.TestCase):
                 "item",vertices,{"Sampler0":mode,"Sampler1":"white","Sampler2":"gray"},blocks,
                 attributes=gl.ITEM,depth=True,blend=False,cull=False)],want_depth=True))
             if mode=="directional":
+                # Split groups, duplicate roles and interleave faces from different descriptor rectangles.
+                lanes = np.array(vertices).reshape(-1, 16)
+                for label, ids in (("short", [0,1,2,3]), ("duplicate", [0,1,2,3,4,5,6,6]),
+                                   ("mixed", [0,1,2,3,12,13,14,15])):
+                    jobs.append(dict(name=label,width=128,height=96,draws=[gl.draw(
+                        "item",lanes[ids].ravel().tolist(),{"Sampler0":mode,"Sampler1":"white","Sampler2":"gray"},blocks,
+                        attributes=gl.ITEM,depth=True,blend=False,cull=False)],want_depth=True))
                 damaged=image.copy()
                 code=encode.RASTER_MAGIC<<8|7  # signed -3 bias yields an out-of-range +4 X offset
                 for x,y in space["raster"]["blocks"]:
@@ -76,6 +83,10 @@ class BackendGpuTest(unittest.TestCase):
                     attributes=gl.TEXT,depth=True,blend=False,cull=False)],want_depth=True))
         cls.textures=textures
         _,cls.images,_=gl.run(programs,{**textures,"gray":light},jobs,work/"gl")
+
+    def test_incomplete_duplicate_and_mixed_groups(self):
+        for label in ("short", "duplicate", "mixed"):
+            self.assertEqual(int((self.images[label][..., 3] > 0).sum()), 0, label)
 
     def test_material_lighting_policies_and_outline(self):
         directional,ambient,emissive,outline=(self.images[n] for n in ("directional","ambient","emissive","outline"))

@@ -2,7 +2,7 @@
 
 This is an integration helper for external plugins. It copies one model, its local textures and an optional
 GeckoLib animation sidecar into a model directory, writes the sibling .ui.json, and validates the selected
-animations with the same readers used by pack/make_pack.py. It does not run the PNG encoder or publish a pack.
+animations with the same readers used by pack/make_pack.py. It validates encoding before publishing the input files.
 """
 
 from __future__ import annotations
@@ -16,6 +16,9 @@ from tempfile import TemporaryDirectory
 
 import bb
 import ir
+import encode
+import display
+import world
 import molang
 from inputs import need
 
@@ -37,7 +40,8 @@ class Staged:
 
 def _destination(output: Path, relative: PurePosixPath) -> Path:
     root = output.resolve()
-    target = (root / Path(*relative.parts)).resolve()
+    target = root / Path(*relative.parts)
+    need(target.resolve() == target, f"导入不允许链接重定向：{relative}")
     need(target.is_relative_to(root), f"导入路径越出输出目录：{relative}")
     return target
 
@@ -47,8 +51,7 @@ def _existing(path: Path, data: bytes, force: bool, relative: Path) -> None:
          f"目标已存在且内容不同：{relative}；确认覆盖时加 --force")
 
 
-def _local_textures(source: Path) -> list[tuple[PurePosixPath, Path]]:
-    doc = bb.read_doc(source)
+def _local_textures(source, doc, model_id):
     textures = doc.get("textures") or []
     need(isinstance(textures, list), "textures 必须为数组")
     root = source.resolve().parent
@@ -64,7 +67,11 @@ def _local_textures(source: Path) -> list[tuple[PurePosixPath, Path]]:
         if path is None:
             continue
         relative = path.resolve().relative_to(root).as_posix()
-        found[relative] = path.resolve()
+        scoped = f"textures/{model_id}/{relative}"
+        row["relative_path"] = scoped
+        row["source"] = scoped
+        row.pop("path", None)
+        found[scoped] = path.resolve()
     return [(PurePosixPath(name), path) for name, path in sorted(found.items())]
 
 
@@ -108,7 +115,7 @@ def stage(source: Path, output: Path, *, model_id: str | None = None, name: str 
     source, output = Path(source).resolve(), Path(output).resolve()
     need(source.is_file() and source.suffix.lower() == ".bbmodel", "来源需要 .bbmodel 文件")
     model_id = (model_id or source.stem).lower()
-    need(re.fullmatch(r"[a-z0-9_.-]{1,64}", model_id), "模型 ID 仅支持 1–64 位小写英文、数字、下划线、短横线和点")
+    need(re.fullmatch(r"[a-z0-9_.-]{1,64}", model_id) and model_id not in (".","..") and not model_id.endswith("."), "模型 ID 仅支持 1–64 位小写英文、数字、下划线、短横线和点")
     name = name or source.stem
     need(0 < len(name) <= 24 and not any(ord(char) < 32 or 127 <= ord(char) < 160 for char in name),
          "展示名需为 1–24 字符且不含控制字符")
@@ -119,21 +126,28 @@ def stage(source: Path, output: Path, *, model_id: str | None = None, name: str 
         need(isinstance(payload, dict) and isinstance(payload.get("animations"), dict) and payload["animations"],
              "动画侧车需要非空 animations 对象")
 
-    with TemporaryDirectory(prefix="modelui-import-") as temp:
+    output.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output, prefix=".modelui-import-") as temp:
         root = Path(temp)
         staged_model = root / f"{model_id}.bbmodel"
-        shutil.copy2(source, staged_model)
+        doc = bb.read_doc(source)
+        textures = _local_textures(source, doc, model_id)
+        if textures:
+            staged_model.write_text(json.dumps(doc, ensure_ascii=False), "utf8")
+        else:
+            shutil.copy2(source, staged_model)
 
         copied: dict[PurePosixPath, Path] = {
             PurePosixPath(staged_model.name): staged_model,
         }
-        for relative, path in _local_textures(source):
+        for relative, path in textures:
             target = _destination(root, relative)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, target)
             copied[relative] = target
             meta = path.with_name(path.name + ".mcmeta")
             if meta.is_file():
+                need(meta.resolve().is_relative_to(source.parent), "纹理元数据越出源目录")
                 meta_relative = PurePosixPath(relative.as_posix() + ".mcmeta")
                 meta_target = _destination(root, meta_relative)
                 shutil.copy2(meta, meta_target)
@@ -166,6 +180,8 @@ def stage(source: Path, output: Path, *, model_id: str | None = None, name: str 
         motions = ir.build_motions(model, settings)
         need(motions, "没有生成可用的动作")
 
+        image, _, space = encode.encode(model, motions, settings, display.writer(settings))
+        world.assets(model_id, image.size, space, settings)
         ui = root / f"{model_id}.ui.json"
         ui.write_text(json.dumps(settings, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
         copied[PurePosixPath(ui.name)] = ui
@@ -176,12 +192,24 @@ def stage(source: Path, output: Path, *, model_id: str | None = None, name: str 
             _existing(target, path.read_bytes(), force, relative)
             planned.append((relative, path, target))
 
-        output.mkdir(parents=True, exist_ok=True)
-        final = {}
-        for relative, path, target in planned:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, target)
-            final[relative] = target
+        final, undo = {}, []
+        try:
+            for relative, path, target in planned:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                backup = root / "previous" / relative
+                if target.exists():
+                    backup.parent.mkdir(parents=True, exist_ok=True)
+                    target.replace(backup)
+                undo.append((target, backup))
+                path.replace(target)
+                final[relative] = target
+        except BaseException:
+            for target, backup in reversed(undo):
+                if backup.exists():
+                    backup.replace(target)
+                else:
+                    target.unlink(missing_ok=True)
+            raise
 
         warnings = tuple(dict.fromkeys(model.warnings))
         return Staged(

@@ -53,6 +53,10 @@ final class WorldCommand {
             error(sender, "世界预览只能由玩家放置。");
             return true;
         }
+        if (!runtime.api().current().packs().ready(player)) {
+            error(sender, "请先成功加载当前版本的模型资源包。");
+            return true;
+        }
         int index = catalog.find(args[1]);
         if (index < 0) {
             error(sender, "没有这个模型。输入 /modelui list 查看可用 ID。");

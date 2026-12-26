@@ -1,141 +1,154 @@
 package lab.modelui;
 
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
+import java.nio.file.*;
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.UUID;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.*;
+import java.util.concurrent.*;
 import java.util.function.Consumer;
+import lab.modelui.pack.PackBuilder;
 import org.bukkit.plugin.Plugin;
 
-/** Coordinates the external Python builder and reports a staging directory back on the server thread. */
+/** A single flight covers the worker, pending main-thread callback, installation and runtime commit. */
 final class ConverterService {
-    record Result(boolean success, Path staging, String message) {
-        static Result failure(String message) {
-            return new Result(false, null, message);
-        }
-    }
-
+    record Result(Path staging, ArtifactStore.Build build, String error) {}
     private final Plugin plugin;
-    private final AtomicBoolean running = new AtomicBoolean();
-    private volatile Process active;
+    private final Consumer<Runnable> dispatch;
+    private final Path data;
+    private final ExecutorService worker = Executors.newSingleThreadExecutor(Thread.ofPlatform()
+        .daemon().name("ModelUI converter").factory());
+    private volatile Future<?> active;
+    private volatile Path building;
     private volatile boolean closed;
+    private volatile boolean busy;
+    private volatile Path pending;
 
     ConverterService(Plugin plugin) {
         this.plugin = plugin;
+        data = ModelUIStorage.data(plugin);
+        dispatch = task -> plugin.getServer().getScheduler().runTask(plugin, task);
     }
 
-    void convert(Consumer<Result> onServerThread) {
-        if (closed) return;
-        if (!running.compareAndSet(false, true)) {
-            onServerThread.accept(Result.failure("转换任务仍在运行。"));
-            return;
-        }
-        if (!plugin.getConfig().getBoolean("converter.enabled", false)) {
-            running.set(false);
-            onServerThread.accept(Result.failure("converter.enabled 尚未开启。"));
-            return;
-        }
+    ConverterService(Path data, Consumer<Runnable> dispatch) {
+        plugin = null;
+        this.data = data;
+        this.dispatch = dispatch;
+    }
 
-        Path data = plugin.getDataFolder().toPath().toAbsolutePath().normalize();
-        Path root;
-        Path staging;
-        List<String> command;
-        Path log;
-        Duration timeout;
-        try {
-            root = resolve(data, plugin.getConfig().getString("converter.project-root", ""));
-            if (!Files.isRegularFile(root.resolve("pack/make_pack.py"))) {
-                throw new IOException("项目目录缺少 pack/make_pack.py：" + root);
-            }
-            String python = plugin.getConfig().getString("converter.python-executable", "python");
-            if (python == null || python.isBlank()) throw new IOException("converter.python-executable 为空");
-            Path configuredOutput = resolve(data, plugin.getConfig().getString("converter.output-directory", "generated"));
-            if (configuredOutput.equals(root) || !configuredOutput.getParent().equals(data)) {
-                throw new IOException("converter.output-directory 必须是 ModelUI 数据目录的直接子目录");
-            }
-            staging = data.resolve(".converter-" + UUID.randomUUID());
-            log = data.resolve("converter-last.log");
-            command = new ArrayList<>(List.of(python, "-X", "utf8", root.resolve("pack/make_pack.py").toString(),
-                "--output", staging.toString()));
-            String jar = plugin.getConfig().getString("converter.client-jar", "");
-            if (jar != null && !jar.isBlank()) {
-                command.add("--jar");
-                command.add(resolve(root, jar).toString());
-            }
-            int seconds = Math.clamp(plugin.getConfig().getInt("converter.timeout-seconds", 600), 10, 3600);
-            timeout = Duration.ofSeconds(seconds);
-        } catch (IOException | RuntimeException error) {
-            running.set(false);
-            onServerThread.accept(Result.failure(error.getMessage()));
+    void run(boolean convert, Path existing, Consumer<Result> callback) {
+        if (closed || busy) {
+            callback.accept(new Result(null, null, "转换或重载任务仍在运行。"));
             return;
         }
+        var config = plugin.getConfig();
+        Path staging = convert ? data.resolve(".converter-" + UUID.randomUUID()) : null;
+        Path root = ModelUIStorage.resolve(data, config.getString("converter.project-root", ""));
+        int timeout = Math.clamp(config.getInt("converter.timeout-seconds", 600), 10, 3600);
+        int jobs = Math.clamp(config.getInt("converter.jobs", Math.min(4,
+            Math.max(1, Runtime.getRuntime().availableProcessors() / 2))), 1, 16);
+        long memory = Math.clamp(config.getLong("converter.memory-mb", 512), 64, 65536);
+        int raySteps = Math.clamp(config.getInt("converter.ray-steps", 900), 900, 8192);
+        if (convert && (!config.getBoolean("converter.enabled") || root == null)) {
+            callback.accept(new Result(null, null, "请先配置并开启 converter。"));
+            return;
+        }
+        submit(staging, () -> {
+            if (convert) {
+                Path cache = ModelUIStorage.resolve(data, config.getString("converter.cache-directory", ".model-cache"));
+                build(staging, root, new PackBuilder.Options(jobs, raySteps, Duration.ofSeconds(timeout),
+                    memory << 20, cache));
+                return ArtifactStore.validate(staging);
+            }
+            if (Files.isDirectory(existing)) return ArtifactStore.validate(existing);
+            return ArtifactStore.Build.manual(existing);
+        }, callback);
+    }
 
-        plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
+    synchronized void submit(Path staging, Callable<ArtifactStore.Build> operation, Consumer<Result> callback) {
+        if (closed || busy) {
+            callback.accept(new Result(null, null, "转换或重载任务仍在运行。"));
+            return;
+        }
+        busy = true;
+        building = staging;
+        active = worker.submit(() -> {
             Result result;
             try {
-                ProcessBuilder builder = new ProcessBuilder(command)
-                    .directory(root.toFile()).redirectErrorStream(true).redirectOutput(log.toFile());
-                Process process = builder.start();
-                active = process;
-                boolean ended;
-                try {
-                    ended = process.waitFor(timeout.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
-                    if (!ended) {
-                        process.destroy();
-                        if (!process.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) process.destroyForcibly();
-                        result = Result.failure("转换超时（" + timeout.toSeconds() + " 秒）。");
-                    } else if (process.exitValue() != 0) {
-                        result = Result.failure("转换失败，退出码 " + process.exitValue() + "。\n" + tail(log));
-                    } else {
-                        ArtifactStore.validate(staging);
-                        result = new Result(true, staging, tail(log));
-                    }
-                } catch (InterruptedException error) {
-                    process.destroyForcibly();
-                    Thread.currentThread().interrupt();
-                    result = Result.failure("转换被中断。");
+                if (closed) {
+                    ArtifactStore.deleteTree(staging, data);
+                    return;
                 }
-            } catch (IOException | RuntimeException error) {
-                result = Result.failure(error.getMessage());
-            } finally {
-                active = null;
-                running.set(false);
+                result = new Result(staging, operation.call(), null);
+            } catch (Exception | LinkageError e) {
+                result = new Result(staging, null, e.toString());
             }
-            if (!result.success() && result.staging() == null) {
-                ArtifactStore.deleteTree(staging, data);
-            }
-            if (closed) {
-                if (result.staging() != null) ArtifactStore.deleteTree(result.staging(), data);
-                return;
-            }
-            Result completed = result;
-            plugin.getServer().getScheduler().runTask(plugin, () -> onServerThread.accept(completed));
+            queue(result, callback);
         });
     }
 
-    void close() {
-        closed = true;
-        Process process = active;
-        if (process != null) process.destroyForcibly();
+    private synchronized void queue(Result result, Consumer<Result> callback) {
+        if (!closed) {
+            pending = result.staging();
+            try {
+                dispatch.accept(() -> {
+                    try {
+                        if (!closed) callback.accept(result);
+                    } finally {
+                        pending = null;
+                        busy = false;
+                        if (Objects.equals(building, result.staging())) building = null;
+                        active = null;
+                        if (!closed) cleanup(result.staging()); // close owns a pending stage
+                    }
+                });
+                return;
+            } catch (RuntimeException e) {
+                pending = null;
+                busy = false;
+                if (Objects.equals(building, result.staging())) building = null;
+                active = null;
+                System.getLogger("ModelUI").log(System.Logger.Level.WARNING, "Cannot schedule commit", e);
+            }
+        }
+        ArtifactStore.deleteTree(result.staging(), data);
     }
 
-    private static Path resolve(Path base, String raw) throws IOException {
-        if (raw == null || raw.isBlank()) throw new IOException("路径配置为空");
-        Path value = Path.of(raw.strip());
-        value = value.isAbsolute() ? value : base.resolve(value);
-        return value.toAbsolutePath().normalize();
-    }
-
-    private static String tail(Path log) {
+    private void build(Path staging, Path root, PackBuilder.Options options) throws IOException {
         try {
-            String text = Files.readString(log, java.nio.charset.StandardCharsets.UTF_8);
-            return text.length() <= 6000 ? text : text.substring(text.length() - 6000);
-        } catch (IOException error) {
-            return "";
+            PackBuilder.build(root, staging, options, (completed, total, current) -> {
+                if (plugin != null) plugin.getLogger().fine("ModelUI compile " + completed + "/" + total + " " + current);
+            });
+        } finally {
+            building = null;
+            active = null;
+            if (closed) ArtifactStore.deleteTree(staging, data);
+        }
+    }
+
+    synchronized void cleanup(Path path) {
+        if (path != null) {
+            if (closed) Thread.ofPlatform().daemon().start(() -> ArtifactStore.deleteTree(path, data));
+            else worker.execute(() -> ArtifactStore.deleteTree(path, data));
+        }
+    }
+
+    synchronized void close() {
+        if (closed) return;
+        closed = true;
+        Future<?> flight = active;
+        if (flight != null) flight.cancel(true);
+        Path current = building;
+        Path path = pending;
+        worker.shutdownNow();
+        if (current != null || path != null) {
+            // Let the interrupted compiler unwind before cleanup. Deleting concurrently can race a
+            // writer on Windows and leave newly created files behind.
+            Thread.ofPlatform().daemon().name("ModelUI converter cleanup").start(() -> {
+                try { worker.awaitTermination(5, TimeUnit.SECONDS); }
+                catch (InterruptedException error) { Thread.currentThread().interrupt(); }
+                if (current != null) ArtifactStore.deleteTree(current, data);
+                if (path != null && !path.equals(current)) ArtifactStore.deleteTree(path, data);
+            });
         }
     }
 }

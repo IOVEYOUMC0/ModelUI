@@ -11,9 +11,10 @@ bool labCorner(ivec2 p,out ivec2 origin,out int bits,out ivec2 corner){
         ivec2 other=at+ivec2(1-2*c.x,0);
         if(other.x<0 || other.x>=size.x)continue;
         ivec3 dims=labRound(texelFetch(LAB_ATLAS,other,0));
-        ivec2 span=ivec2(1<<dims.x,dims.y|(dims.z<<8));
         if(dims.x<6 || dims.x>10)continue;
+        ivec2 span=ivec2(1<<dims.x,dims.y|(dims.z<<8));
         origin=p-c*span;bits=dims.x;corner=c;
+        if(span.y<3 || any(lessThan(origin,ivec2(0))) || any(greaterThan(origin+span,size)))continue;
         return labRound(texelFetch(LAB_ATLAS,origin+ivec2(2,0),0)).x==5;
     }
     return false;
@@ -57,8 +58,8 @@ void labOpen(ivec2 origin,int bits,int kind,int clip,int mode,float speed,float 
     // The client clock runs up to a few ticks behind the server, so a clip may be asked for just before it starts.
     float age=fract(labTime-start);
     if(mode!=1 && age>.999)age=0.;
-    float x=speed==0.?start:age*rate*speed;
-    float phase=mode==1?fract(x):(x<1.?x:(mode==2?0.:1.));
+    float x=age*rate*speed;
+    float phase=speed==0.?start:(mode==1?fract(x):(x<1.?x:(mode==2?0.:1.)));
     if(rate==0.)phase=0.;
     float place=phase*float(windows);
     int window=min(windows-1,int(place));

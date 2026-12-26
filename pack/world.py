@@ -119,7 +119,7 @@ def assets(tag, size, space, options):
         # Ordinary vanilla elements use the packed artwork region in the same data sprite.
         # No core-shader replacement is needed to show these shapes.
         elements = [{
-            "from": element["from"], "to": element["to"], "shade": False,
+            "from": element["from"], "to": element["to"],
             "faces": {name: {**face, "texture": "#d"} for name, face in element["faces"].items()},
             **({"rotation": element["rotation"]} if "rotation" in element else {}),
         } for element in native["elements"]]

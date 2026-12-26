@@ -37,6 +37,9 @@ void labCheckProxy(){
     if(any(lessThan(origin,ivec2(0))))return;
     if(any(notEqual(labRound(texelFetch(LAB_ATLAS,origin,0)),ivec3(25,183,157))))return;
     ivec3 dims=labRound(texelFetch(LAB_ATLAS,origin+ivec2(1,0),0));
+    if(dims.x<6 || dims.x>10)return;
+    int rows=dims.y|(dims.z<<8);
+    if(rows<3 || any(greaterThan(origin+ivec2(1<<dims.x,rows),size)))return;
     if(labRound(texelFetch(LAB_ATLAS,origin+ivec2(2,0),0)).x!=5)return;
 #ifdef LAB_OUTLINE
     int tag=0;                      // the glow colour takes the place of the instance state

@@ -10,6 +10,7 @@ import numpy as np
 from PIL import Image
 
 import bvh
+import ir
 import backends
 from inputs import need, num
 
@@ -598,7 +599,9 @@ class Art:
                 image = self.pixels[key[1]][b:d, a:c]
             else:
                 image = self.patches[key]
-            canvas[y + pad : y + pad + image.shape[0], x + pad : x + pad + image.shape[1]] = image
+            if pad:
+                image = np.pad(image, ((pad, pad), (pad, pad), (0, 0)), mode="edge")
+            canvas[y:y + image.shape[0], x:x + image.shape[1]] = image
         return canvas
 
 
@@ -772,25 +775,98 @@ def native_elements(model, prims, specs, limit=1e-5):
             raise ValueError("native 后端不能表示任意三角面")
         boxes.setdefault(face["source"], []).append(face)
     out = []
-    rest=rest_pose(model.bones)
     for source, faces in sorted(boxes.items()):
-        cube=prims.source[source]
-        rotation,translation=rest[cube.bone]
-        if not np.allclose(rotation,np.eye(3),atol=limit):
-            raise ValueError("native 后端不能表示带骨骼旋转、缩放或剪切的元素")
-        scale=getattr(cube,"scale",None)
-        if scale is not None and not np.allclose(scale,(1,1,1),atol=limit):
-            raise ValueError("native 后端不能表示负缩放或非等比元素缩放")
-        low,high=np.asarray(cube.lo,float)+translation,np.asarray(cube.hi,float)+translation
-        if np.any(low>high):
-            raise ValueError("native 后端不能在不反转方向的情况下表示倒置元素")
-        if np.any(high - low <= limit):
-            raise ValueError("native 后端不能表示零厚度或退化元素")
-        out.append(dict(source=source, low=low, high=high,
-                        pivot=np.asarray(cube.pivot,float)+translation,
-                        rotation=np.asarray(cube.rotation,float),
+        cube = prims.source[source]
+        edge = prims.edge[source]
+        half = np.linalg.norm(edge, axis=0)
+        need(np.all(np.asarray(cube.hi) >= cube.lo), "native 后端不能表示倒置元素")
+        need(np.all(half > limit), "native 后端不能表示零厚度或退化元素")
+        scale = getattr(cube, "scale", None)
+        need(scale is None or np.all(np.asarray(scale) > 0), "native 后端不能表示负缩放")
+        axes = edge / half
+        angles = ir.euler(axes)
+        if np.allclose(axes, rotation(cube.rotation), atol=1e-9, rtol=0):
+            angles = np.asarray(cube.rotation, float)
+        need(np.linalg.det(axes) > 0 and np.allclose(rotation(angles), axes, atol=limit, rtol=0),
+             "native 后端不能精确表示负行列式或剪切")
+        pivot = prims.centre[source]
+        out.append(dict(source=source, low=pivot-half, high=pivot+half,
+                        pivot=pivot, rotation=angles,
                         faces={face["side"]: (face["uv"][0][0], face["rotation"]) for face in faces}))
     return out
+
+
+def vanilla_json(native, art, layout, width, height, art_y, centre, fit):
+    native_model = []
+    for element in native:
+        low_raw = 8.0 + (element["low"] - centre) * fit
+        high_raw = 8.0 + (element["high"] - centre) * fit
+        need(np.all(low_raw>=-16.001) and np.all(high_raw<=32.001),"native 元素超出原版 −16–32 范围")
+        faces = {}
+        names = "east", "west", "up", "down", "south", "north"
+        for side, (face, rotation) in element["faces"].items():
+            x, y = art.place(layout, face)
+            y += art_y
+            faces[names[side]] = {
+                "uv": [16 * (x + face[1]) / width, 16 * (y + face[2]) / height,
+                       16 * (x + face[3]) / width, 16 * (y + face[4]) / height],
+                **({"rotation": rotation * 90} if rotation else {}),
+            }
+        item={"from": low_raw.clip(-16,32).tolist(), "to": high_raw.clip(-16,32).tolist(), "faces": faces}
+        if np.any(np.abs(element["rotation"])>1e-9):
+            pivot=8.0+(element["pivot"]-centre)*fit
+            x,y,z=map(float,element["rotation"])
+            item["rotation"]={"origin":pivot.tolist(),"x":x,"y":y,"z":z}
+        native_model.append(item)
+    return native_model
+
+
+def native_only(model, motions, options):
+    """Static vanilla elements and isolated artwork, without any data tile or spatial index."""
+    look = presentation(options)
+    need(look["backend"] == "native" and all(m.period == 0 for m in motions), "native 仅支持静态模型")
+    need(not model.triangles and not any(c.emissive for c in model.cubes), "native 不能表示三角面或发光面")
+    need(not options.get("world", {}).get("stretch") and look["lighting_name"] == "directional",
+         "native 需要原版光照且不支持 stretch")
+    need(options.get("texture_clock", {}) in ({}, {"speed": 1, "start": 0, "mode": "loop"}),
+         "native 不支持独立贴图时钟")
+    prims, art = Prims(model), Art(model.textures)
+    need(not art.books, "native 后端不能表示翻页动画贴图")
+    pose, visible = motions[0].sample(np.zeros(1))
+    rest = rest_pose(model.bones)
+    specs, points = [], []
+    for i, cube in enumerate(model.cubes):
+        if not visible[0, cube.bone]:
+            continue
+        transform = pose[0, cube.bone]
+        rotation0, origin0 = rest[cube.bone]
+        change = transform[:, :3] @ rotation0.T
+        prims.edge[i] = change @ prims.edge[i]
+        prims.centre[i] = change @ (prims.centre[i] - origin0) + transform[:, 3]
+        for side, face in enumerate(cube.faces):
+            if face is None:
+                continue
+            entry = art.face(face.texture, tuple(map(float, face.uv)))
+            specs.append(dict(source=i, triangle=False, side=side, rotation=face.rotation % 4, uv=[(entry, None)]))
+        points.append(prims.points(i))
+    need(specs, "没有可见的 native 面")
+    elements = native_elements(model, prims, specs)
+    corners = np.concatenate(points)
+    centre = (corners.min(0) + corners.max(0)) / 2
+    half = np.abs(corners - centre).max(0)
+    for item in elements:
+        half = np.maximum(half, np.maximum(centre - item["low"], item["high"] - centre))
+    # Two edge-extended texels isolate neighboring islands at the first mip levels.
+    choices = []
+    for width in (8, 16, 32, *WIDTHS, 2048, 4096):
+        layout = art.layout(width, pad=2)
+        if layout and layout[0] <= 4096:
+            choices.append((layout[0] * width, width, layout))
+    need(choices, "native 贴图布局超过 4096")
+    _, width, layout = min(choices)
+    pixels = art.draw(layout, width)
+    shapes = vanilla_json(elements, art, layout, width, len(pixels), 0, centre, 24 / half.max())
+    return Image.fromarray(pixels), dict(centre=centre, unit=1., proxy=(-half, half), native_model=dict(elements=shapes))
 
 
 def encode(model, motions, options=None, display=None):
@@ -1102,6 +1178,10 @@ def encode(model, motions, options=None, display=None):
     # Write primitives and faces
     data = body.array().copy()
     half = (np.asarray(proxy[1], float) - np.asarray(proxy[0], float)) * .5
+    if native:
+        for item in native:
+            half = np.maximum(half, np.maximum(centre - item["low"], item["high"] - centre) * unit)
+        proxy = -half, half
     mesh_fit = 24.0 / float(half.max())
     for number, face in enumerate(mesh):
         column, band = number % raster_columns, number // raster_columns
@@ -1253,27 +1333,7 @@ def encode(model, motions, options=None, display=None):
     for number in range(len(mesh)):
         raster_blocks.append((number % raster_columns * RASTER_BLOCK_W,
                               HEAD_ROWS + at_mesh // width + number // raster_columns * RASTER_BLOCK_H))
-    native_model = []
-    for element in native:
-        low_raw = 8.0 + (element["low"] - centre) * unit * mesh_fit
-        high_raw = 8.0 + (element["high"] - centre) * unit * mesh_fit
-        need(np.all(low_raw>=-16.001) and np.all(high_raw<=32.001),"native 元素超出原版 −16–32 范围")
-        faces = {}
-        names = "east", "west", "up", "down", "south", "north"
-        for side, (face, rotation) in element["faces"].items():
-            x, y = art.place(layout, face)
-            y += art_y
-            faces[names[side]] = {
-                "uv": [16 * (x + face[1]) / width, 16 * (y + face[2]) / height,
-                       16 * (x + face[3]) / width, 16 * (y + face[4]) / height],
-                **({"rotation": rotation * 90} if rotation else {}),
-            }
-        item={"from": low_raw.tolist(), "to": high_raw.tolist(), "shade": False, "faces": faces}
-        if np.any(np.abs(element["rotation"])>1e-9):
-            pivot=8.0+(element["pivot"]-centre)*unit*mesh_fit
-            x,y,z=map(float,element["rotation"])
-            item["rotation"]={"origin":pivot.tolist(),"x":x,"y":y,"z":z}
-        native_model.append(item)
+    native_model = vanilla_json(native, art, layout, width, height, art_y, centre, unit * mesh_fit)
     space = dict(centre=centre, unit=unit, proxy=proxy, shapes=shapes,
                  raster=dict(faces=len(mesh), blocks=raster_blocks) if mesh else None,
                  native_model=dict(elements=native_model) if native_model else None)
@@ -1283,10 +1343,14 @@ def encode(model, motions, options=None, display=None):
             warnings.append(f"动作 {clip.motion.name} 的循环周期调整 {-100 * clip.drift:+.2f}%，使世界时钟回绕时连续")
         elif clip.motion.mode == "loop" and clip.rate % 256 and clip.rate < (1 << 24) - 1:
             warnings.append(f"动作 {clip.motion.name} 的周期 {clip.period:g} 秒不能整除 20 分钟，世界时钟回绕时会跳变一次")
+    if look["texture_mode_name"] in ("once", "hold") and look["texture_speed"] and art.books:
+        warnings.append("独立贴图时钟每 24000 tick 回绕，once/hold 只在本周期内有效，不是永久结束状态")
     if worst > tolerance:
         warnings.append(f"个别轨道的姿态误差为 {worst:.3f}，高于目标 {tolerance:g}")
     if uv_error > 1e-4:
         warnings.append(f"UV 量化误差最大 {uv_error:.3f} px")
+    origin = np.asarray(options.get("world", {}).get("origin", (0, 0, 0)), float)
+    block_scale = float(options.get("world", {}).get("scale", 1)) / 16
     report = dict(
         format=model.version, tile_version=VERSION, size=[width, height],
         backend=look["backend"], lighting=look["lighting_name"],
@@ -1298,8 +1362,9 @@ def encode(model, motions, options=None, display=None):
         primitives=len(tape_prims), kinds={k: v for k, v in stats.items() if v}, removed=removed,
         bones=len(model.bones), tracks=len(instances), instances=count,
         animations=[dict(name=c.motion.name, seconds=c.period,
-                         playback_seconds=c.period / (1 + c.drift) if c.period else 0,
-                         mode=c.motion.mode, windows=c.windows) for c in clips],
+                         rate=int(c.rate), playback_seconds=307200 / c.rate if c.rate else 0,
+                         world_bounds=[((centre + bound / unit - origin) * block_scale).tolist() for bound in (lo, hi)],
+                         mode=c.motion.mode, windows=c.windows) for c, lo, hi, _ in clip_rows],
         texels=dict(total=width * height, used=int(len(data) + layout[0] * width), art=layout[0] * width,
                     geometry=int(stride * len(tape_prims) + face_size + mesh_texels), index=sum(map(len, trees)),
                     motion=int(motion_texels), shared=int(body.saved)),

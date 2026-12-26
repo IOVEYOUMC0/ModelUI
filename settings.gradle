@@ -1,0 +1,5 @@
+rootProject.name = 'ModelUI'
+['composer','compiler','pack','cli','api','plugin'].each { part ->
+    include "modelui-${part}"
+    project(":modelui-${part}").projectDir = file(part == 'pack' ? 'java-pack' : part)
+}

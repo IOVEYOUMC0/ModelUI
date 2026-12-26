@@ -174,6 +174,52 @@ class ExtensionTest(ComposerCase, unittest.TestCase):
         self.assertEqual(output.count("GL_KHR_shader_subgroup_basic : enable"),1)
         self.assertEqual(output.count("GL_KHR_shader_subgroup_ballot : enable"),1)
 
+    def test_unrelated_core_shader_is_not_an_asset(self):
+        self.module = self.work/"bad-module.zip"
+        composer.write_module(self.module, make_pack.shader_info(ROOT/"pack/shaders"),
+                              {CORE+"terrain.vsh": b"unrelated"}, composer.vanilla(gl.JAR))
+        pack = self.folder("protected")
+        before = content(pack)
+        self.call("inject", pack, code=2)
+        self.assertEqual(content(pack), before)
+
+    def test_effective_extension_scope(self):
+        self.mesh_module()
+        ext = "GL_KHR_shader_subgroup_basic"
+        for i, (lines, expected) in enumerate([
+            (f"#if 0\n#extension {ext} : disable\n#endif", 0),
+            (f"#extension {ext} : require\n#extension all : disable", 1),
+            (f"#extension all : warn\n#extension {ext} : enable", 0),
+            (f"/* #extension {ext} : disable */", 0),
+            (f"#extension {ext} : warn\n#extension {ext} : disable", 1),
+        ]):
+            source = self.vanilla("item.vsh").replace("#version 330\n", "#version 330\n" + lines + "\n", 1)
+            pack = self.folder(f"scope{i}", {CORE+"item.vsh": source})
+            self.call("inject", pack, code=expected)
+
+    def test_telemetry_conflict_and_remove(self):
+        folder = ROOT/"pack/shaders"
+        assets = {f"{make_pack.INCLUDE}{name}.glsl": make_pack.feature_prefix(name, True) +
+                  (folder/f"{name}.glsl").read_text("utf8") for name in make_pack.INCLUDES}
+        light = CORE+"lightmap.fsh"
+        assets[light] = make_pack.lightmap_telemetry_source(gl.JAR)
+        self.module = self.work/"telemetry.zip"
+        composer.write_module(self.module, make_pack.shader_info(folder, True), assets, composer.vanilla(gl.JAR))
+        pack = self.folder("custom", {light: "// custom lightmap"})
+        before = content(pack)
+        for args in ((), ("--partial",)):
+            self.call("inject", pack, *args, code=1)
+            self.assertEqual(content(pack), before)
+        pack = self.folder("plain")
+        original = content(pack)
+        self.call("inject", pack, compiler=True)
+        once = content(pack)
+        self.assertIn(HOME + light, once)
+        self.call("inject", pack)
+        self.assertEqual(content(pack), once)
+        self.call("remove", pack)
+        self.assertEqual(content(pack), original)
+
     def test_explicit_disable_is_a_diagnostic_conflict(self):
         self.mesh_module()
         source=self.vanilla("item.vsh").replace(
@@ -421,7 +467,8 @@ class FilesTest(ComposerCase, unittest.TestCase):
         """Only on request, and the report names what is missing."""
         pack = self.folder("pack", shaderpacks.refused(self.vanilla)["early depth"][0])
         report = self.call("inject", pack, "--partial")
-        self.assertEqual([row["composed"] for row in report["programs"]], [True, False, True])
+        self.assertEqual([row["composed"] for row in report["programs"]], [True, False, False])
+        self.assertNotIn(HOME + CORE + "rendertype_outline.vsh", content(pack))
         self.assertNotIn(HOME + CORE + "item.fsh", content(pack))
         self.assertFalse(report["ok"])
 

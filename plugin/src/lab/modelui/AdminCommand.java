@@ -31,62 +31,50 @@ final class AdminCommand {
             help(sender);
             return true;
         }
-        if (args[0].equalsIgnoreCase("convert") || plugin.getConfig().getBoolean("converter.enabled", false)) {
-            convert(sender);
-        } else {
-            reloadExisting(sender);
+        boolean convert = args[0].equalsIgnoreCase("convert") || plugin.getConfig().getBoolean("converter.enabled");
+        Path data = ModelUIStorage.data(plugin);
+        Path published = ModelUIStorage.published(plugin);
+        Path file = ModelUIStorage.activeCatalog(plugin);
+        if (convert && (published == null || !data.equals(published.getParent())
+                || published.equals(ModelUIStorage.resolve(data, plugin.getConfig().getString("converter.project-root"))))) {
+            sender.sendMessage(Component.text("转换输出必须是独立的直接子目录。", NamedTextColor.RED));
+            return true;
         }
+        converter.run(convert, file, result -> install(sender, published, result));
         return true;
     }
 
-    private void convert(CommandSender sender) {
-        sender.sendMessage(Component.text("开始生成模型资源包，完成后将热重载目录。", NamedTextColor.GOLD));
-        converter.convert(result -> {
-            if (!result.success()) {
-                sender.sendMessage(Component.text("ModelUI 转换失败。\n" + result.message(), NamedTextColor.RED));
-                return;
-            }
-            Path data = ModelUIStorage.data(plugin);
-            Path published = ModelUIStorage.published(plugin);
-            if (published == null || !data.equals(published.getParent())) {
-                ArtifactStore.deleteTree(result.staging(), data);
-                sender.sendMessage(Component.text("converter.output-directory 必须是数据目录的直接子目录。",
-                    NamedTextColor.RED));
-                return;
-            }
-            try {
-                Catalog next = ModelUIStorage.load(result.staging().resolve("models.tsv"), plugin.getLogger());
-                ArtifactStore.install(result.staging(), published);
-                runtime.reload(next);
-            } catch (IOException | RuntimeException error) {
-                ArtifactStore.deleteTree(result.staging(), data);
-                plugin.getLogger().log(Level.SEVERE, "无法安装自动生成的 ModelUI 制品", error);
-                sender.sendMessage(Component.text("ModelUI 新制品安装失败，旧版本保持不变：" + error.getMessage(),
-                    NamedTextColor.RED));
-                return;
-            }
-            String url = plugin.getConfig().getString("converter.resource-pack.url", "");
-            try {
-                int pushed = PackPublisher.publish(plugin, published.resolve("ModelUI-Lab.zip"), url,
-                    plugin.getConfig().getString("converter.resource-pack.prompt", "ModelUI model pack"),
-                    plugin.getConfig().getBoolean("converter.resource-pack.force", false));
-                sender.sendMessage(Component.text("ModelUI 已生成并热重载。", NamedTextColor.GREEN)
-                    .append(Component.text(url == null || url.isBlank()
-                        ? " 未配置资源包 URL，客户端不会自动下载。"
-                        : " 已向 " + pushed + " 名在线玩家发送资源包。", NamedTextColor.GRAY)));
-            } catch (IOException error) {
-                sender.sendMessage(Component.text("模型目录已热重载，但资源包推送失败：" + error.getMessage(),
-                    NamedTextColor.RED));
-            }
-        });
+    void startup(Path folder) {
+        converter.run(false, folder, result -> install(plugin.getServer().getConsoleSender(), folder, result));
     }
 
-    private void reloadExisting(CommandSender sender) {
+    private void install(CommandSender sender, Path published, ConverterService.Result result) {
+        if (result.error() != null) {
+            sender.sendMessage(Component.text("ModelUI 重载失败：" + result.error(), NamedTextColor.RED));
+            return;
+        }
+        var build = result.build();
         try {
-            runtime.reload(ModelUIStorage.load(ModelUIStorage.activeCatalog(plugin), plugin.getLogger()));
-            sender.sendMessage(Component.text("ModelUI 目录已重新载入。", NamedTextColor.GREEN));
-        } catch (IOException | RuntimeException error) {
-            sender.sendMessage(Component.text("重载失败，旧目录保持不变：" + error.getMessage(), NamedTextColor.RED));
+            if (build.module() != null) build.checkUnchanged(result.staging() == null ? published : result.staging());
+            var config = plugin.getConfig();
+            var delivery = build.pack() == null ? null : PackPublisher.prepare(build.pack(),
+                build.module() == null ? "" : config.getString("converter.resource-pack.url", ""),
+                config.getString("converter.resource-pack.prompt", "ModelUI model pack"),
+                config.getBoolean("converter.resource-pack.force", false));
+            if (build.module() == null && build.catalog().sameAs(runtime.catalog())
+                    && runtime.api().resourceVersion().isEmpty()) {
+                sender.sendMessage(Component.text("ModelUI 手动目录未变化。", NamedTextColor.GREEN));
+                return;
+            }
+            Runnable commit = () -> runtime.reload(build, delivery);
+            if (result.staging() == null) commit.run();
+            else converter.cleanup(ArtifactStore.install(result.staging(), published, commit));
+            sender.sendMessage(Component.text("ModelUI 已提交。" + (delivery == null ? " 手动管理的目录。"
+                : delivery.request() == null ? " 等待外部资源包管理器确认加载。" : " 玩家加载成功后开放模型。"),
+                NamedTextColor.GREEN));
+        } catch (IOException | RuntimeException | LinkageError error) {
+            plugin.getLogger().log(Level.SEVERE, "ModelUI 安装失败", error);
+            sender.sendMessage(Component.text("ModelUI 安装失败：" + error, NamedTextColor.RED));
         }
     }
 

@@ -15,13 +15,22 @@ final class AnimationPlaybackImpl implements AnimationPlayback {
     private final World world;
     private final long startedAt;
 
-    AnimationPlaybackImpl(Catalog.Model source, ModelInfo model, DisplayAnimation state, World world) {
+    private final java.util.function.BooleanSupplier valid;
+
+    AnimationPlaybackImpl(Catalog.Model source, ModelInfo model, DisplayAnimation state, World world,
+                          java.util.function.BooleanSupplier valid) {
+        this(source, model, state, world, valid, world.getGameTime());
+    }
+
+    AnimationPlaybackImpl(Catalog.Model source, ModelInfo model, DisplayAnimation state, World world,
+                          java.util.function.BooleanSupplier valid, long start) {
+        this.valid = valid;
         this.source = source;
         this.model = model;
         animation = ApiBridge.animationInfo(source, state.animation());
         this.state = state;
         this.world = world;
-        startedAt = world.getGameTime();
+        startedAt = start;
     }
 
     @Override public ModelInfo model() {
@@ -40,11 +49,23 @@ final class AnimationPlaybackImpl implements AnimationPlayback {
         return startedAt;
     }
 
+    private void check() {
+        ExternalDisplays.requireMain();
+        if (!valid.getAsBoolean() || org.bukkit.Bukkit.getWorld(world.getUID()) != world)
+            throw new IllegalStateException("Playback retired or world unloaded");
+    }
+
     private PlaybackMath.State snapshot() {
+        check();
         return PlaybackMath.at(animation, state, startedAt, world.getGameTime());
     }
 
     @Override public double elapsedSeconds() {
+        double elapsed = totalElapsedSeconds();
+        return state.speed() == DisplayAnimation.Speed.PAUSED ? elapsed : elapsed % 1200;
+    }
+
+    @Override public double totalElapsedSeconds() {
         return snapshot().elapsedSeconds();
     }
 
@@ -61,6 +82,14 @@ final class AnimationPlaybackImpl implements AnimationPlayback {
     }
 
     @Override public ItemStack itemStack() {
-        return WorldPreview.item(source, ApiBridge.tag(state, startedAt));
+        return WorldPreview.item(source, WorldTag.decode(carrier().rgb()));
+    }
+
+    @Override public long nextUpdateTick() { return carrier().nextUpdateTick(); }
+
+    @Override public lab.modelui.api.CarrierData carrier() {
+        check();
+        var wire = PlaybackMath.carrier(animation, state, startedAt, world.getGameTime());
+        return new lab.modelui.api.CarrierData(model.itemModel(), wire.tag().encode(), wire.next());
     }
 }

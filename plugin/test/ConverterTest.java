@@ -4,6 +4,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.zip.ZipEntry;
+import lab.modelui.api.PackState;
+import org.bukkit.event.player.PlayerResourcePackStatusEvent.Status;
 import java.util.zip.ZipOutputStream;
 
 /** Filesystem and hashing checks for generated artifact publication. */
@@ -14,19 +16,41 @@ public final class ConverterTest {
         Path root = Files.createTempDirectory(Path.of("build"), "converter-check-");
         Path published = root.resolve("generated");
         try {
+            checkFlight(root);
+            checkJavaBuild(root);
             Path first = root.resolve(".converter-first");
             artifacts(first, "first");
-            ArtifactStore.install(first, published);
+            ArtifactStore.install(first, published, () -> {});
             check(Files.readString(published.resolve("models.tsv")).equals("first"), "first install");
 
             PackPublisher.Published one = PackPublisher.hash(published.resolve("ModelUI-Lab.zip"));
             PackPublisher.Published two = PackPublisher.hash(published.resolve("ModelUI-Lab.zip"));
-            check(one.hash().length == 32 && java.util.Arrays.equals(one.hash(), two.hash()) && one.id().equals(two.id()),
+            check(one.hash().matches("[0-9a-f]{40}") && one.equals(two),
                 "stable resource-pack hash");
+
+            var request = PackPublisher.prepare(one, "https://example.org/models.zip", "Test", false);
+            var next = PackPublisher.prepare(one, "https://example.org/models.zip", "Test", false);
+            check(!request.request().replace() && !request.id().equals(next.id()), "stack, fresh deployment id");
+            check(PackPublisher.transition(next, PackState.SENT, request.id(), Status.SUCCESSFULLY_LOADED) == PackState.SENT,
+                "late success ignored");
+            check(PackPublisher.transition(next, PackState.SENT, next.id(), Status.ACCEPTED) == PackState.DOWNLOADING,
+                "download started");
+            check(PackPublisher.transition(next, PackState.DOWNLOADED, next.id(), Status.SUCCESSFULLY_LOADED) == PackState.LOADED,
+                "success opens gate");
+            check(PackPublisher.transition(next, PackState.DECLINED, next.id(), Status.SUCCESSFULLY_LOADED) == PackState.DECLINED,
+                "decline terminal");
+            check(PackPublisher.transition(next, PackState.DOWNLOADED, next.id(), Status.FAILED_RELOAD) == PackState.FAILED,
+                "reload failure terminal");
 
             Path second = root.resolve(".converter-second");
             artifacts(second, "second");
-            ArtifactStore.install(second, published);
+            try {
+                ArtifactStore.install(second, published, () -> { throw new IllegalStateException("registration"); });
+                check(false, "accepted failed runtime");
+            } catch (IllegalStateException expected) { ++checks; }
+            check(Files.readString(published.resolve("models.tsv")).equals("first"), "rollback restored old catalog");
+            Path backup = ArtifactStore.install(second, published, () -> {});
+            check(Files.readString(backup.resolve("models.tsv")).equals("first"), "backup survives commit");
             check(Files.readString(published.resolve("models.tsv")).equals("second"), "replacement install");
             check(Files.notExists(second), "staging was moved");
 
@@ -34,18 +58,106 @@ public final class ConverterTest {
             Files.createDirectories(invalid);
             Files.writeString(invalid.resolve("models.tsv"), "bad", StandardCharsets.UTF_8);
             try {
-                ArtifactStore.install(invalid, published);
+                ArtifactStore.validate(invalid);
                 check(false, "accepted an incomplete converter result");
             } catch (java.io.IOException expected) {
                 ++checks;
             }
             check(Files.readString(published.resolve("models.tsv")).equals("second"), "failed install keeps current pack");
+            try {
+                Catalog.strict(invalid.resolve("models.tsv"));
+                check(false, "fallback catalog accepted");
+            } catch (java.io.IOException expected) { ++checks; }
+            Path corrupt = root.resolve("corrupt.zip");
+            byte[] bytes = Files.readAllBytes(published.resolve(ArtifactStore.PACK));
+            for (int i = 0; i < bytes.length - 16; i++) {
+                if (bytes[i] == 80 && bytes[i+1] == 75 && bytes[i+2] == 1 && bytes[i+3] == 2) {
+                    bytes[i+16] ^= 1;
+                    break;
+                }
+            }
+            Files.write(corrupt, bytes);
+            try (var zip = new java.util.zip.ZipFile(corrupt.toFile())) {
+                ArtifactStore.verify(zip);
+                check(false, "bad CRC accepted");
+            } catch (java.io.IOException expected) { ++checks; }
+            Path abc = root.resolve("abc");
+            Files.write(abc, new byte[65537]);
+            check(ModelUIStorage.defer(abc), "large startup catalog deferred");
+            Files.writeString(abc, "abc");
+            check(!ModelUIStorage.defer(abc), "small startup catalog");
+            check(PackPublisher.hash(abc).hash().equals("a9993e364706816aba3e25717850c26c9cd0d89d"), "SHA-1 vector");
+            String fixture = System.getenv("MODELUI_TEST_BUILD");
+            if (fixture != null) {
+                var valid = ArtifactStore.validate(Path.of(fixture));
+                valid.checkUnchanged(Path.of(fixture));
+                check(valid.details().size() == valid.catalog().size(), "real Python receipt and archive");
+                for (String name : ArtifactStore.ARTIFACTS)
+                    Files.copy(Path.of(fixture, name), invalid.resolve(name), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                Files.copy(Path.of(fixture, "build.json"), invalid.resolve("build.json"));
+                Files.writeString(invalid.resolve("models.tsv"), "# stale", java.nio.file.StandardOpenOption.APPEND);
+                try {
+                    ArtifactStore.validate(invalid);
+                    check(false, "mixed generations accepted");
+                } catch (java.io.IOException expected) { ++checks; }
+            }
             ArtifactStore.deleteTree(invalid, root);
             check(Files.notExists(invalid), "failed staging cleanup");
         } finally {
             ArtifactStore.deleteTree(root, root.getParent());
         }
         System.out.println("Converter pipeline: " + checks + " checks");
+    }
+
+    private static void checkFlight(Path root) throws Exception {
+        var queue = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        var converter = new ConverterService(root, queue::add);
+        var called = new java.util.concurrent.atomic.AtomicInteger();
+        var catalog = Catalog.load(root.resolve("missing"), ignored -> {});
+        var build = ArtifactStore.Build.local(catalog);
+        Runnable reject = () -> converter.submit(null, () -> build, r -> check(r.error() != null, "overlapping request"));
+        try {
+            converter.submit(null, () -> build, r -> {
+                check(r.build() == build, "delivered validated result");
+                reject.run();
+                called.incrementAndGet();
+            });
+            Runnable pending = queue.poll(5, java.util.concurrent.TimeUnit.SECONDS);
+            check(pending != null && called.get() == 0, "callback pending");
+            reject.run();
+            pending.run();
+            check(called.get() == 1, "callback delivered once");
+            Path stage = Files.createDirectory(root.resolve(".converter-pending"));
+            converter.submit(stage, () -> build, r -> called.incrementAndGet());
+            pending = queue.poll(5, java.util.concurrent.TimeUnit.SECONDS);
+            converter.close();
+            pending.run();
+            for (int i = 0; i < 100 && Files.exists(stage); i++) Thread.sleep(10);
+            check(called.get() == 1 && Files.notExists(stage), "disable cancels callback and removes staging");
+        } finally { converter.close(); }
+    }
+
+    private static void checkJavaBuild(Path root) throws Exception {
+        var queue = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        var converter = new ConverterService(root, queue::add);
+        Path staging = root.resolve(".converter-java");
+        var delivered = new java.util.concurrent.atomic.AtomicReference<ConverterService.Result>();
+        try {
+            converter.submit(staging, () -> {
+                var result = lab.modelui.pack.PackBuilder.build(Path.of(".").toAbsolutePath().normalize(),
+                        staging, new lab.modelui.pack.PackBuilder.Options(1, 900,
+                                java.time.Duration.ofSeconds(90), 256L << 20, null), null);
+                check(result.models().size() == 3 && result.outfits() == 2, "embedded Java builder");
+                return ArtifactStore.validate(staging);
+            }, delivered::set);
+            Runnable callback = queue.poll(20, java.util.concurrent.TimeUnit.SECONDS);
+            check(callback != null, "Java build callback scheduled");
+            callback.run();
+            check(delivered.get() != null && delivered.get().error() == null
+                    && delivered.get().build().details().size() == 3, "Java builder result passed strict artifact validation");
+        } finally {
+            converter.close();
+        }
     }
 
     private static void artifacts(Path directory, String marker) throws Exception {

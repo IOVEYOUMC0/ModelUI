@@ -22,6 +22,8 @@ public final class Module {
     private final Map<String, String> vanilla = new TreeMap<>();
     final Map<String, Object> info;
     final String client;
+    static final String LIGHTMAP = "assets/minecraft/shaders/core/lightmap.fsh";
+    final String lightmap;
 
     private Module(Path root) throws IOException {
         Map<String, byte[]> files = read(root);
@@ -30,10 +32,20 @@ public final class Module {
         info = Json.object(Json.parse(new String(json, StandardCharsets.UTF_8)), INFO);
         if (!(info.get("module") instanceof Number format) || format.intValue() != FORMAT) throw new IOException("模块包格式为 " + info.get("module") + "，这个合成器支持 " + FORMAT);
         client = String.valueOf(info.get("client"));
-        files.forEach((name, data) -> {
-            if (name.startsWith("assets/")) assets.put(name, data);
+        byte[] patch = files.remove(LIGHTMAP);
+        lightmap = patch == null ? null : new String(patch, StandardCharsets.UTF_8);
+        if ((patch != null) != Boolean.TRUE.equals(info.get("lightmap_telemetry")))
+            throw new IOException("lightmap telemetry declaration and patch disagree");
+        for (var entry : files.entrySet()) {
+            String name = entry.getKey();
+            byte[] data = entry.getValue();
+            if (name.contains("\\") || name.contains("//") || name.matches("(.*/)?\\.{1,2}(/.*)?"))
+                throw new IOException("Invalid module path " + name);
+            if (name.startsWith("assets/modelui/") && (!name.contains("/shaders/")
+                || name.matches("assets/modelui/shaders/include/[a-z0-9_./-]+\\.glsl"))) assets.put(name, data);
+            else if (name.startsWith("assets/")) throw new IOException("Forbidden module asset " + name);
             else if (name.startsWith(VANILLA)) vanilla.put(name.substring(VANILLA.length()), new String(data, StandardCharsets.UTF_8));
-        });
+        }
     }
 
     public static Module open(Path file) throws IOException {

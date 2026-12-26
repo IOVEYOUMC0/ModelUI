@@ -8,7 +8,7 @@ import math
 import gecko
 import molang
 import numpy as np
-from inputs import is_geo, local_file, model_stem, need, num, read_doc, vec
+from inputs import read_bytes, is_geo, local_file, model_stem, need, num, read_doc, vec
 from ir import (Bone, Clip, Cube, Face, Key, Locator, Model, Texture, Track, Triangle, ZERO, attach, rest,
                 rotation_matrix, warn)
 from PIL import Image
@@ -46,7 +46,7 @@ def decode(d, file):
             path = local_file(file, rel, ".png") or local_file(file, old, ".png")
             if path:
                 need(path.stat().st_size < 16 * 1024 * 1024, "外部贴图过大")
-                b = path.read_bytes()
+                b = read_bytes(path)
                 break
         else:
             raise ValueError("找不到 PNG，请在 Blockbench 中嵌入贴图或将同名 PNG 放在模型旁边")
@@ -125,6 +125,7 @@ class Materials:
         meta, frames, height, whole = None, 1, im.height, False
         side = path and path.with_name(path.name + ".mcmeta")
         if side and side.is_file():
+            need(side.resolve().is_relative_to(self.file.resolve().parent), "贴图动画越出模型目录")
             meta = read_doc(side).get("animation")
         if isinstance(meta, dict):
             height = int(num(meta.get("height") or min(meta.get("width") or im.width, im.height)))

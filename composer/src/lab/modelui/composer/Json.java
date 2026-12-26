@@ -7,13 +7,13 @@ import java.util.List;
 import java.util.Map;
 
 /** Just enough JSON for pack.mcmeta, adapters and reports. Keeps the order of keys. */
-final class Json {
+public final class Json {
     private final String text;
     private int at;
 
     private Json(String text) { this.text = text; }
 
-    static Object parse(String text) {
+    public static Object parse(String text) {
         Json json = new Json(text.startsWith("\uFEFF") ? text.substring(1) : text);
         Object value = json.value(0);
         json.space();
@@ -22,13 +22,13 @@ final class Json {
     }
 
     @SuppressWarnings("unchecked")
-    static Map<String, Object> object(Object value, String what) {
+    public static Map<String, Object> object(Object value, String what) {
         if (value instanceof Map<?, ?> map) return (Map<String, Object>) map;
         throw new IllegalArgumentException(what + " 应为 JSON 对象");
     }
 
     @SuppressWarnings("unchecked")
-    static List<Object> list(Object value, String what) {
+    public static List<Object> list(Object value, String what) {
         if (value instanceof List<?> list) return (List<Object>) list;
         throw new IllegalArgumentException(what + " 应为 JSON 数组");
     }
@@ -53,7 +53,7 @@ final class Json {
             do {
                 space();
                 String key = string();
-                if (!take(':')) throw wrong();
+                if (out.containsKey(key) || !take(':')) throw wrong();
                 out.put(key, value(depth + 1));
             } while (take(','));
             if (!take('}')) throw wrong();
@@ -103,7 +103,7 @@ final class Json {
         }
     }
 
-    static String write(Object value) {
+    public static String write(Object value) {
         StringBuilder out = new StringBuilder();
         write(value, out, "\n");
         return out.append('\n').toString();
