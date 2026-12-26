@@ -17,7 +17,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile, ZipInfo
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
 import bb
 import composer
@@ -38,28 +38,32 @@ INCLUDES = ("tile", "wire", "scene", "pose", "trace", "raster", "telemetry", "gu
             *(f"entry_{carrier}_{stage}" for carrier in ("text", "item", "outline") for stage in ("vertex", "fragment")))
 MANIFEST = "assets/modelui/modelui.json"
 PACK_FORMAT = [97, 1]
+MESH_EXTENSIONS = {
+    "core/item.vsh": ["GL_KHR_shader_subgroup_basic", "GL_KHR_shader_subgroup_ballot"],
+    "core/rendertype_outline.vsh": ["GL_KHR_shader_subgroup_basic", "GL_KHR_shader_subgroup_ballot"],
+}
 FONT = "assets/modelui/font/"
 TEXTURES = "assets/modelui/textures/"
 SPRITES = TEXTURES + "item/"
 SPACE = {"providers": [{"type": "space", "advances": {
     "\ue103": -1, "\ue107": -8, "\ue108": 76, "\ue109": -84,  # Head rewind, chest inset, title rewind
-    "\ue10a": 171, "\ue10c": 163,  # Camera ruler after two adjacent 27px hit areas
     "\ue10d": 58,  # Center a portrait in a 124px tooltip
-    "\ue10e": 5, "\ue10f": -27,  # Jewel gap, ruler hit area inset
-    "\ue114": -256, "\ue116": -264,  # Numeric slider label
+    "\ue10e": 5,  # Jewel gap
     # Any other offset is a sum of powers of two.
     **{chr(0xE200 + k): 1 << k for k in range(11)}, **{chr(0xE210 + k): -(1 << k) for k in range(11)},
-}}, {"type": "space", "filter": {"uniform": False}, "advances": {"\ue118": 0}},
-    {"type": "space", "filter": {"uniform": True}, "advances": {"\ue118": 4}}]}
+}}]}
 # Native text picking uses the untransformed glyph bounds. These tiny bitmaps
 # have nonzero alpha for the font loader, below the GUI text discard threshold.
 # (name, bitmap width, bitmap height, GUI height, ascent, character)
 CONTROLS = (
     ("jewel", 1, 1, 20, -32, "\ue110"),
     ("portrait", 2, 3, 96, 6, "\ue111"),
-    ("ruler", 3, 2, 18, 12, "\ue112"),
     ("card", 1, 1, 90, 7, "\ue113"),
     ("peek", 1, 1, 54, -11, "\ue114"),
+    ("yaw_left", 12, 12, 12, 7, "\ue115"),
+    ("yaw_right", 12, 12, 12, 7, "\ue117"),
+    ("zoom_out", 12, 12, 12, 7, "\ue119"),
+    ("zoom_in", 12, 12, 12, 7, "\ue11a"),
 )
 CONTROL_FONT = FONT + "controls.json"
 # Everything a gallery entry or a .ui.json may contain
@@ -77,8 +81,24 @@ def control_assets():
     providers = []
     for name, width, height, size, ascent, code in CONTROLS:
         path = f"gui/modelui_{name}.png"
+        image = Image.new("RGBA", (width, height), (0, 0, 0, 1))
+        if name in ("yaw_left", "yaw_right", "zoom_out", "zoom_in"):
+            image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+            draw, ink = ImageDraw.Draw(image), (255, 255, 255, 255)
+            if name in ("zoom_out", "zoom_in"):
+                draw.ellipse((1, 1, 8, 8), outline=ink, width=1)
+                draw.line((7, 7, 11, 11), fill=ink, width=1)
+                draw.line((3, 4, 6, 4), fill=ink)
+                if name == "zoom_in":
+                    draw.line((4, 2, 4, 6), fill=ink)
+            else:
+                draw.arc((2, 1, 10, 10), 210, 390, fill=ink, width=1)
+                if name == "yaw_left":
+                    draw.polygon(((1, 4), (1, 8), (4, 4)), fill=ink)
+                else:
+                    draw.polygon(((10, 3), (11, 7), (7, 5)), fill=ink)
         buf = BytesIO()
-        Image.new("RGBA", (width, height), (0, 0, 0, 1)).save(buf, format="PNG")
+        image.save(buf, format="PNG")
         yield TEXTURES + path, buf.getvalue()
         providers.append(dict(type="bitmap", file="modelui:" + path, height=size, ascent=ascent, chars=[code]))
     yield CONTROL_FONT, {"providers": providers}
@@ -94,8 +114,15 @@ class Model:
     def sprite(self):
         return f"modelui:item/{self.tag}"
 
-    def tsv(self, clips, height):
-        return "\t".join((self.tag, self.label, self.sprite, ",".join(clips), f"{height:g}")) + "\n"
+    def tsv(self, clips, height, animations=()):
+        columns = [self.tag, self.label, self.sprite, ",".join(clips), f"{height:g}"]
+        if animations:
+            columns.extend((
+                ",".join(f"{float(animation.get('playback_seconds', animation['seconds'])):.9g}"
+                         for animation in animations),
+                ",".join(animation["mode"] for animation in animations),
+            ))
+        return "\t".join(columns) + "\n"
 
 
 def make_catalog(root=ROOT):
@@ -167,6 +194,7 @@ def shader_info(folder, lightmap_telemetry=False, mesh=False):
         extra["lightmap_telemetry"]=True
     if mesh:
         extra["mesh"]=True
+        extra["extensions"]=MESH_EXTENSIONS
     suffix=(b"lightmap-telemetry" if lightmap_telemetry else b"")+(b"mesh" if mesh else b"")
     return {"protocol": PROTOCOL, "tile_version": encode.VERSION, "client": "26.3", "pack_format": PACK_FORMAT,
             "renderer": sha256(source+suffix).hexdigest()[:16], **extra}
@@ -227,8 +255,8 @@ def vanilla_sources(jar, mesh=False):
     sources=composer.vanilla(jar)
     if not mesh:
         return sources
-    extensions=("#extension GL_KHR_shader_subgroup_basic : require\n"
-                "#extension GL_KHR_shader_subgroup_ballot : require\n")
+    extensions=("#extension GL_KHR_shader_subgroup_basic : enable\n"
+                "#extension GL_KHR_shader_subgroup_ballot : enable\n")
     for name in ("core/item.vsh","core/rendertype_outline.vsh"):
         key=composer.VANILLA+name
         text=sources[key].decode("utf8")
@@ -279,7 +307,19 @@ def build_native_only(root=ROOT, output=None):
             path=root/model.options["file"]
             image,meta,space=convert(path,model.options)
             assets,_=world.assets(model.tag,image.size,space,model.options)
-            put(archive,f"{SPRITES}{model.tag}.png",png(image))
+            # Native-only has no Ray data readers. Keep only the padded artwork canvas and
+            # rebase its v coordinates, removing header, body, descriptors and animation tables.
+            width,height=image.size
+            art_height=meta["texels"]["art"]//width
+            art_y=height-1-art_height
+            art=image.crop((0,art_y,width,art_y+art_height))
+            model_path=f"assets/modelui/models/item/{model.tag}.json"
+            for element in assets[model_path]["elements"]:
+                for face in element["faces"].values():
+                    u,v,U,V=face["uv"]
+                    face["uv"]=[u,16*(v/16*height-art_y)/art_height,
+                                U,16*(V/16*height-art_y)/art_height]
+            put(archive,f"{SPRITES}{model.tag}.png",png(art))
             for name,value in assets.items():
                 put(archive,name,value)
     with ZipFile(temporary) as archive:
@@ -315,7 +355,7 @@ def write_gallery(root, folder, jar, models, lightmap_telemetry=False):
             meta.update(png_bytes=len(data), world_bounds=bounds)
             reports.append(dict(id=model.tag, name=model.label, file=model.options["file"], sprite=model.sprite, **meta))
             clips = [re.sub(r"[\t\r\n,]", " ", a["name"]) for a in meta["animations"]]
-            catalog += model.tsv(clips, max(.001, round(bounds[1][1] - bounds[0][1], 3)))
+            catalog += model.tsv(clips, max(.001, round(bounds[1][1] - bounds[0][1], 3)), meta["animations"])
             print(f"{model.tag:16} {model.label}  {meta['format']}  {meta['primitives']} 图元  {meta['instances']} 实例  "
                   f"{image.width}×{image.height}  {len(data) / 1024:.1f} KiB  {meta['seconds']:.2f} s")
             for note in meta["warnings"][:4]:
@@ -335,8 +375,9 @@ def write_gallery(root, folder, jar, models, lightmap_telemetry=False):
     with ZipFile(folder / PACK) as archive:
         module_assets = {name: archive.read(name) for name in archive.namelist() if name.startswith("assets/modelui/")}
         if lightmap_telemetry:
-            module_assets[INCLUDE + "entry_item_fragment.glsl"] = (
-                b"#define LAB_LIGHTMAP_TELEMETRY\n" + module_assets[INCLUDE + "entry_item_fragment.glsl"])
+            prefix=b"#define LAB_LIGHTMAP_TELEMETRY\n"
+            entry=module_assets[INCLUDE + "entry_item_fragment.glsl"]
+            module_assets[INCLUDE + "entry_item_fragment.glsl"] = entry if entry.startswith(prefix) else prefix+entry
             module_assets[CORE + "lightmap.fsh"] = archive.read(CORE + "lightmap.fsh")
         composer.write_module(folder / MODULE, shader_info(root / "pack/shaders",lightmap_telemetry,mesh),
                               module_assets, vanilla_sources(jar,mesh))
@@ -387,6 +428,7 @@ def validate_artifacts(folder: Path) -> None:
             expected.add(CORE+"lightmap.fsh")
         if mesh:
             expected_about["mesh"]=True
+            expected_about["extensions"]=MESH_EXTENSIONS
         need(about == expected_about, "协议说明与渲染模块不匹配")
         for name in composer.NAMES:
             expected.add(CORE + name)
@@ -410,8 +452,7 @@ def validate_artifacts(folder: Path) -> None:
             module_bytes = {name: archive.read(name) for name in ours}
             if telemetry:
                 module_ours.update((INCLUDE + "entry_item_fragment.glsl", CORE + "lightmap.fsh"))
-                module_bytes[INCLUDE + "entry_item_fragment.glsl"] = (
-                    b"#define LAB_LIGHTMAP_TELEMETRY\n" + archive.read(INCLUDE + "entry_item_fragment.glsl"))
+                module_bytes[INCLUDE + "entry_item_fragment.glsl"] = archive.read(INCLUDE + "entry_item_fragment.glsl")
                 module_bytes[CORE + "lightmap.fsh"] = archive.read(CORE + "lightmap.fsh")
             need(module.testzip() is None and len(names) == len(set(names))
                  and {n for n in names if n.startswith("assets/") and not n.startswith("assets/modelui/vanilla/")} == module_ours

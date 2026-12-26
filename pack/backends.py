@@ -18,6 +18,7 @@ _BACKENDS = {
         "name": "mesh", "world": True, "gui": False, "needs_core_shader_for_world": True,
         "animated": False, "emissive_faces": True, "triangles": True,
         "lighting": ["directional", "ambient", "emissive"], "outline": True,
+        "experimental": True, "requires_subgroup": True,
     },
     "native": {
         "name": "native", "world": True, "gui": False, "needs_core_shader_for_world": False,

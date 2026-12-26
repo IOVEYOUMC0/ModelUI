@@ -1,0 +1,34 @@
+# Configuration for the optional public plugin API.
+api:
+  # Maximum non-persistent ItemDisplays owned by one external plugin through
+  # ModelUIService.place(...). Entities removed with WorldDisplay.remove(),
+  # ModelUIService.clear(plugin), or automatically when the plugin disables do
+  # not count toward the limit.
+  max-displays-per-plugin: 256
+
+# Optional /modelui convert pipeline. The server still needs the Python compiler
+# and the ModelUI project directory; the plugin does not embed NumPy or Pillow.
+converter:
+  enabled: false
+
+  # Absolute, or relative to plugins/ModelUILab. This directory must contain
+  # pack/make_pack.py and the project's pack/, models/ and fashion/ inputs.
+  project-root: ""
+
+  # Executable name or absolute path.
+  python-executable: python
+
+  # Absolute, or relative to project-root. Leave blank to let make_pack.py find
+  # the configured Minecraft client from its normal locations.
+  client-jar: ""
+
+  # Direct child of plugins/ModelUILab. Successful builds replace this folder.
+  output-directory: generated
+  timeout-seconds: 600
+
+  resource-pack:
+    # Public HTTP(S) URL serving ModelUI-Lab.zip from output-directory.
+    # Leave blank to generate and hot-reload locally without pushing players.
+    url: ""
+    prompt: ModelUI model pack
+    force: false

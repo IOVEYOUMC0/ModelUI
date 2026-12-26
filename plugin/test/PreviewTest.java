@@ -33,11 +33,12 @@ public final class PreviewTest {
     // Ordinary text counts 6px per character.
     private static final Map<Integer, Integer> STEPS = Map.ofEntries(
         Map.entry(0xE103, -1), Map.entry(0xE107, -8), Map.entry(0xE108, 76), Map.entry(0xE109, -84),
-        Map.entry(0xE10A, 171), Map.entry(0xE10C, 163), Map.entry(0xE10D, 58), Map.entry(0xE10E, 5),
-        Map.entry(0xE10F, -27), Map.entry(0xE114, -256), Map.entry(0xE116, -264), Map.entry(0xE118, 0));
+        Map.entry(0xE10D, 58), Map.entry(0xE10E, 5));
     // width, height, ascent
     private static final Map<Integer, int[]> CONTROLS = Map.of(0xE110, new int[]{20, 20, -32}, 0xE111, new int[]{64, 96, 6},
-        0xE112, new int[]{27, 18, 12}, 0xE113, new int[]{90, 90, 7}, 0xE114, new int[]{54, 54, -11});
+        0xE113, new int[]{90, 90, 7}, 0xE114, new int[]{54, 54, -11},
+        0xE115, new int[]{12, 12, 7}, 0xE117, new int[]{12, 12, 7}, 0xE119, new int[]{12, 12, 7},
+        0xE11A, new int[]{12, 12, 7});
 
     private record Rect(int x0, int y0, int x1, int y1) {
         // A bitmap glyph has its top at 7 - ascent below the line.
@@ -185,30 +186,33 @@ public final class PreviewTest {
             }
         }
 
-        // Models and players run through the same carrier geometry.
+        // The studio uses one fixed large carrier, five visible font icons and a restrained caption.
         PlayerHeadObjectContents.SkinSource skin = builder -> { };
         Wardrobe.Look look = new Wardrobe.Look(1, 0, false);
         for (Target target : List.of(new Target(View.DIALOG, 1), new Target(View.PLAYER, 0).pose(look), new Target(View.PLAYER, 1).pose(look))) {
             String label = target.view() + " " + target.outfit();
             for (boolean turn : new boolean[]{false, true}) {
                 var lens = new PreviewCamera(turn, 3, 21);
-                Page page = new Page(target);
-                Layout ruler = new Layout(lens.ruler(skin, three, page));
-                for (int row = 0; row < PreviewCamera.ROWS; ++row) {
-                    int at = 2 * row + 1, start = lens.label(row).length() * 6;
-                    check(ruler.end(at) == start + 200, label + " ruler advance " + row);
-                    Cell anchor = ruler.cells.stream().filter(c -> c.line() == at && c.source() instanceof ObjectComponent).findFirst().orElse(null);
-                    check((anchor != null) == (row % PreviewCamera.STRIDE == 0), label + " anchor rows");
-                    if (anchor == null) continue;
-                    check(anchor.x() == start + 192 && anchor.style().color().equals(lens.marker(row, target.look())), label + " anchor");
+                Page page = new Page(target, lens);
+                Layout studio = new Layout(lens.body(skin, three, page));
+                List<Cell> carriers = studio.cells.stream().filter(c -> c.source() instanceof ObjectComponent).toList();
+                check(carriers.size() == 1 && studio.line == 12, label + " studio carrier");
+                Cell model = carriers.getFirst();
+                int arms = target.view().player() ? look.pose() << 5 | (look.slim() ? 128 : 0) : 0;
+                check(model.style().color().value() == (44 << 16 | (128 | lens.angle()) << 8 | lens.zoom() | arms),
+                    label + " studio tag");
+                check(studio.controls().stream().map(Cell::x).toList().equals(List.of(83, 112, 141, 170)),
+                    label + " studio toolbar positions");
+                List<Action> actions = List.of(Action.YAW_LEFT, Action.ZOOM_OUT, Action.ZOOM_IN, Action.YAW_RIGHT);
+                for (int i = 0; i < actions.size(); ++i) {
+                    Cell icon = studio.controls().get(i);
+                    check(icon.style().clickEvent().equals(ClickEvent.custom(page.bind(actions.get(i))))
+                        && icon.style().hoverEvent() != null, label + " studio icon " + actions.get(i));
                 }
-                Layout tag = new Layout(lens.fixedGlyph(skin, three, target, true, turn));
-                Cell mark = tag.cells.stream().filter(c -> c.source() instanceof ObjectComponent).findFirst().orElseThrow();
-                check(mark.x() == -256 && tag.x == -512 && mark.style().color().red() == 43, label + " slider label");
-                Layout hud = new Layout(lens.fixedGlyph(skin, three, target, false, false));
-                check(hud.x == 0 && hud.cells.getFirst().x() == 0 && hud.cells.getFirst().style().color().red() == 42, label + " HUD");
-                check((mark.style().color().green() & 32) == (turn ? 32 : 0), label + " fine flag");
-                clean(ruler, label);
+                check(studio.caption().style().clickEvent() == null && studio.caption().style().hoverEvent() == null,
+                    label + " studio caption is inert");
+
+                clean(studio, label);
             }
         }
         Layout player = new Layout(Wardrobe.preview(skin, three, new Page(new Target(View.PLAYER, 1).pose(look))));
@@ -338,66 +342,20 @@ public final class PreviewTest {
 
     private static void camera(Catalog catalog) {
         Target model = new Target(View.DIALOG, 1);
-        Page page = new Page(model);
         PreviewCamera start = PreviewCamera.start(model);
         int mid = PreviewCamera.CENTRE;
-        check(start.label(mid).equals("100%") && start.label(mid + 12).equals("220%"), "zoom ruler");
-        check(start.label(mid + 13).equals("210%") && start.label(mid + 28).equals("60%"), "zoom mirrors");
-        PreviewCamera angle = start.lock(mid + 5);
-        check(angle.rotate() && angle.zoom() == 9 && angle.label(mid).equals("0°"), "lock zoom first");
-        check(angle.label(mid - 1).equals("345°") && angle.label(mid + 24).equals("0°"), "rotate wraps");
-        PreviewCamera zoom = angle.lock(mid + 6);
-        check(!zoom.rotate() && zoom.angle() == 6 && zoom.label(mid).equals("150%"), "retain both axes");
-        String key = page.bindMark(start.value(mid), start.lock(mid)).value();
-        check(page.mark(key).equals(start.lock(mid)) && page.action(key) == null, "ruler key");
-        check(new Page(model).mark(key) == null && page.mark(key + "0") == null, "reject stale and invalid stops");
-        Component body = start.ruler(null, catalog, page);
-        long anchors = body.children().stream().filter(c -> c instanceof ObjectComponent).count();
-        check(anchors * PreviewCamera.STRIDE == PreviewCamera.ROWS, "anchor density");
-        check(body.children().stream().filter(c -> c.clickEvent() != null).count() == PreviewCamera.ROWS, "clickable labels");
-        check(start.step(32).equals(start) && angle.step(-48).equals(angle), "periods");
-        var falling = start.step(18);
-        check(falling.percent() == 160 && falling.step(1).percent() == 150, "descending zoom");
-        check(falling.lock(mid).lock(mid).equals(falling), "preserve zoom direction");
-        String resume = page.bindContinuation(22, falling).value();
-        check(page.continues(resume) && page.mark(resume).equals(falling) && !page.continues(key)
-            && !new Page(model).continues(resume), "continuation stays on this page");
-        for (int slot = 0; slot < 9; ++slot) {
-            for (int d = -4; d <= 4; ++d) {
-                check(OrbitPreview.slotDelta(slot, Math.floorMod(slot+d, 9)) == d, "signed wheel at " + slot);
-            }
-        }
-        var coarse = new PreviewSlider(angle, false);
-        var fine = new PreviewSlider(angle, true);
-        int[] widths = {32, 24, 26, 18, 56, 68, 50, 12, 20};
-        int[] unicode = {22, 15, 19, 13, 39, 46, 36, 10, 16};
-        var used = new java.util.HashSet<Integer>();
-        for (int i = -4; i <= 4; ++i) {
-            float raw = PreviewSlider.value(i);
-            String rendered = raw == (int)raw ? Integer.toString((int)raw) : Float.toString(raw);
-            int width = rendered.length()*6 - (rendered.contains(".") ? 4 : 0);
-            check(width == widths[i + 4], "slider text advance at " + i);
-            int unifont = 2 + rendered.chars().map(c -> c == '.' ? 2 : c == '-' || c == '1' ? 3 : 4).sum();
-            check(unifont == unicode[i + 4], "Unicode advance at " + i);
-            check(used.add(width) && used.add(unifont), "distinct advance across fonts " + i);
-            check(coarse.select(raw).equals(angle.step(3*i)), "wide slider " + i);
-            check(fine.select(raw).equals(angle.step(i)), "fine slider " + i);
-            check(coarse.select(Math.nextUp(raw)) == null, "reject unregistered input " + i);
-        }
-        check(coarse.select(null) == null && coarse.select(Float.NaN) == null
-            && fine.select(Float.POSITIVE_INFINITY) == null && fine.select(10.f) == null, "invalid slider input");
+        check(start.zoomPhase() == mid && start.percent() == 100 && start.degrees() == 0, "studio start");
+        PreviewCamera angle = start.axis(true).step(-1);
+        check(angle.rotate() && angle.degrees() == 345 && angle.percent() == 100, "direct yaw wraps");
+        PreviewCamera zoom = angle.axis(false).step(12);
+        check(!zoom.rotate() && zoom.angle() == 23 && zoom.percent() == 220, "direct zoom reaches maximum");
+        check(zoom.step(1).percent() == 210 && zoom.step(16).percent() == 60, "zoom round trip");
+        check(start.apply(Action.YAW_LEFT).equals(start.axis(true).step(-1))
+            && start.apply(Action.ZOOM_IN).equals(start.axis(false).step(1))
+            && start.apply(Action.TURN) == null, "direct action mapping");
+        check(start.step(32).equals(start) && angle.step(24).equals(angle), "periods");
         var slim = new Wardrobe.Look(2, 3, true);
         check(PreviewCamera.start(new Target(View.PLAYER, 1).pose(slim)).angle() == 12, "player starts facing back");
-        for (var lens : List.of(zoom, angle)) {
-            for (int i = 0; i < PreviewCamera.ROWS; i += PreviewCamera.STRIDE) {
-                var t = lens.marker(i, slim);
-                check(t.red() == 41 && (t.green() & 192) == 128 && (t.blue() >> 5) == 6,
-                    "camera signature and avatar flags");
-                check((t.green() & 32) == (lens.rotate() ? 32 : 0)
-                    && (t.green() & 31) == (lens.rotate() ? lens.phase(i) : lens.angle())
-                    && (t.blue() & 31) == (lens.rotate() ? lens.zoom() : lens.phase(i)), "anchor coordinates");
-            }
-        }
     }
 
     private static void dialogs() throws Exception {

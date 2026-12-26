@@ -31,7 +31,7 @@ public final class Module {
         if (!(info.get("module") instanceof Number format) || format.intValue() != FORMAT) throw new IOException("模块包格式为 " + info.get("module") + "，这个合成器支持 " + FORMAT);
         client = String.valueOf(info.get("client"));
         files.forEach((name, data) -> {
-            if (name.startsWith("assets/modelui/")) assets.put(name, data);
+            if (name.startsWith("assets/")) assets.put(name, data);
             else if (name.startsWith(VANILLA)) vanilla.put(name.substring(VANILLA.length()), new String(data, StandardCharsets.UTF_8));
         });
     }

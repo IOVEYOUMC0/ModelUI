@@ -2,7 +2,6 @@ layout(location=LAB_LOC_WIRE) flat in uvec4 labWire[5];
 #define labTurned ((labWire[3].y&2097152u)!=0u)
 #define labAlpha (float((labWire[3].y>>22)&255u)*(1./255.))
 #define labStyle ivec2((labWire[3].y>>16)&31u,labMore&255)
-#define labDial ivec2((labExtra>>8)-1,labMore>>8)
 #define labView (labExtra&255)
 #define labCentre (vec3(labWire[3].x&65535u,labWire[3].x>>16,labWire[3].y&65535u)*(1./512.)-64.)
 #define labSwing uintBitsToFloat(uvec3(labWire[3].zw,labWire[4].x))
@@ -75,37 +74,6 @@ vec4 labBackdrop(vec2 pt,float hw,vec3 accent,bool chest){
     }
     return vec4(bg,float(labStyle.y)/255.);
 }
-// 3x5 digits, high bit at the upper left. The stock slider spans 244
-// GUI pixels with a 4px handle inset. Each tick therefore spans 29.5px.
-bool labDialDigit(int digit,ivec2 p){
-    const int ink[10]=int[10](31599,11415,29671,29647,23497,31183,31215,29266,31727,31695);
-    if(p.x<0 || p.x>=3 || p.y<0 || p.y>=5)return false;
-    return (ink[digit] & (1<<(14-p.x-p.y*3)))!=0;
-}
-vec4 labDialStrip(){
-    if(labTile.w==LAB_OUTFIT)return vec4(0.);
-    vec2 p=labCoord*vec2(labTile.w==LAB_SKIN?106.:100.,100.);
-    if(p.y<54. || p.y>=75.)return vec4(0.);
-    int index=clamp(int(floor(p.x/29.5+4.5)),0,8);
-    p.x-=float(index-4)*29.5;
-    bool activeMark=index==labDial.x;
-    int delta=(index-4)*((labDial.y&32)!=0?1:3);
-    int degrees=((24+(labDial.y&31)+delta)%24)*15;
-    int count=degrees<10?1:(degrees<100?2:3);
-    // Off the half pixel, where OpenGL and Vulkan round differently
-    vec2 pixel=vec2(p.x,p.y-62.01)/1.4+vec2(float(2*count+1),2.5);
-    ivec2 q=ivec2(floor(pixel));
-    bool text=false;
-    if(count==3)text=labDialDigit(degrees/100,q);
-    if(count>=2)text=text||labDialDigit(degrees/10%10,q-ivec2(4*(count-2),0));
-    text=text||labDialDigit(degrees%10,q-ivec2(4*(count-1),0));
-    float ring=length(pixel-vec2(float(4*count+1),1.));
-    vec3 accent=activeMark?vec3(1.,.78,.48):vec3(.66,.90,.84);
-    bool tick=activeMark?abs(p.x)<min(4.,74.-p.y) : abs(p.x)<.62 && p.y<72.;
-    if(text || (ring>.42 && ring<1.15) || (p.y>=69. && tick))return vec4(accent,1.);
-    if(activeMark && abs(p.x)<13. && p.y<68.)return vec4(.28,.17,.09,.96);
-    return vec4(.035,.065,.10,.88);
-}
 vec3 labAccent(){return labHead(10).rgb;}
 // The model alone. pt is in data units from the centre of the view. rgb is its light, a the share of the backdrop.
 // The backdrop is painted afterwards, which keeps its values out of the walk.
@@ -157,14 +125,7 @@ vec4 labModel(vec2 pt){
 }
 vec4 labDraw(){
     labReceive();
-    if(labDial.x>=0 && (abs(labCoord.x)>.5 || labCoord.y>.5))return labDialStrip();
     bool person=labTile.w==LAB_SKIN || labTile.w==LAB_OUTFIT;
-    if(labTurned && labCoord.x<-.5){
-        // One fixed pointer on the model or skin pass, never on the clothing.
-        vec2 p=vec2((labCoord.x+.5)*(person?164.:154.)+15.,labCoord.y*154.);
-        if(labTile.w!=LAB_OUTFIT && p.x>=abs(p.y) && p.x<6.)return vec4(1.,.79,.49,1.);
-        return vec4(0.);
-    }
     if(person)return labPlayer();
     bool grid=labTile.w==LAB_GRID,portrait=grid && (labStyle.x&8)!=0,chest=labTile.w==LAB_CHEST;
     vec2 halfSize=grid?(portrait?vec2(27.,36.):vec2(18.)):vec2(chest?81.:45.,45.);

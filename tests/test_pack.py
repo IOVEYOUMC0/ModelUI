@@ -154,9 +154,12 @@ class GalleryTest(Workspace):
         lines = (self.good / CATALOG).read_text("utf8").splitlines()
         models, outfits = lines[: len(self.rows)], lines[len(self.rows):]
         for line, row, report in zip(models, self.rows, self.reports):
-            tag, name, sprite, clips, height = line.split("\t")
+            tag, name, sprite, clips, height, seconds, modes = line.split("\t")
             self.assertEqual((tag, name, sprite), (row["id"], row["name"], f"modelui:item/{row['id']}"))
             self.assertEqual(clips.split(","), [a["name"] for a in report["animations"]])
+            self.assertEqual([float(value) for value in seconds.split(",")],
+                             [a["playback_seconds"] for a in report["animations"]])
+            self.assertEqual(modes.split(","), [a["mode"] for a in report["animations"]])
             low, high = report["world_bounds"]
             self.assertAlmostEqual(float(height), high[1] - low[1], 3)
         manifests = sorted(p.parent.name for p in (ROOT / "fashion").glob("*/manifest.json"))

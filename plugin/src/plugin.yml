@@ -7,8 +7,7 @@ description: 多模型图鉴、玩家动态肖像、自定义试衣间和世界�
 commands:
   modelui:
     description: 浏览模型、在玩家预览中试穿时装或在世界中放置模型
-    usage: /modelui [menu|grid|chest|dialog|camera|slider|orbit|stop|player|wardrobe|world|list|help] [id] [clip]
-    permission: modelui.preview
+    usage: /modelui [menu|grid|chest|dialog|camera|stop|player|wardrobe|world|list|reload|convert|help] [id] [clip]
 permissions:
   modelui.preview:
     description: 在自己的界面中浏览模型
@@ -18,4 +17,7 @@ permissions:
     default: op
   modelui.world.clearall:
     description: 移除所有玩家的世界模型预览
+    default: op
+  modelui.reload:
+    description: 重新载入模型目录，或调用配置的转换器生成并热重载资源包
     default: op

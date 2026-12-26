@@ -31,6 +31,13 @@ final class WorldPreview implements Listener {
         return Math.clamp(blocks == 0 ? scale : (float) Math.max(1, blocks) * scale / 4, 1, 4);
     }
 
+    static float scale(float value) {
+        if (!Float.isFinite(value) || value < MIN_SCALE || value > MAX_SCALE) {
+            throw new IllegalArgumentException("scale must be between " + MIN_SCALE + " and " + MAX_SCALE);
+        }
+        return value;
+    }
+
     WorldPreview(Plugin plugin) { key = new NamespacedKey(plugin, "world_preview"); }
 
     static ItemStack item(Catalog.Model model, WorldTag tag) {

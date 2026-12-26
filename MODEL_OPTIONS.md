@@ -18,6 +18,22 @@
 
 射线后端没有连续顶点法线，因此暂不接受 `smooth`。平滑插值需要普通网格后端提供每顶点法线。
 
+## 编译期 Molang 参数
+
+```json
+{
+  "molang": {
+    "query.health": 20,
+    "ysm.head_pitch": 0,
+    "variable.phase": 0.25
+  }
+}
+```
+
+`molang` 接受最多 256 个命名数值。数值在资源包构建期送入 Molang 求值器并烘焙到该模型的动作数据，运行期不会更新。需要不同状态时，应为每个参数组构建不同模型 ID 的变体，再由服务端选择相应模型。`tools/import_external.py --parameter QUERY=VALUE` 可自动写入此设置，裸名称会转换为 `query.<名称>`。
+
+这与 BetterModel 的命名查询上下文采用相近的参数组织方式。区别在于 ModelUI 的 GPU 程序没有服务端逐帧函数求值或回读通道，因此当前传送的是编译期参数组和预编译动作变体。
+
 ## 独立纹理时钟
 
 ```json
@@ -57,14 +73,14 @@
 
 `ray` 是默认后端。`mesh` 为世界物品载体的每个面生成一个代理四边形。载体 UV 明确选择 2×2 描述符中的角标，描述符再定位对应的 2×2 顶点记录。主载体面与东侧基准面共八个顶点，着色器从 Minecraft 已经烘焙到顶点坐标中的 ItemModel、ItemDisplay、旋转、平移和非等比缩放恢复仿射矩阵，再变换位置和法线。之后交给原版光栅化、插值和深度路径。
 
-该原型有以下明确限制：
+该后端仍标记为实验性，有以下明确限制：
 
 - 只支持没有周期动画的静态模型。
 - 只替换世界物品载体，GUI 仍使用共享射线核心。
 - 支持 directional、ambient、emissive 和逐面发光。
 - 原版轮廓路径使用同一批真实顶点，不再追踪代理盒形状。
 - 暂不支持 `world.stretch`。
-- Mesh 顶点阶段需要图形设备支持 subgroup ballot/broadcast，载体元素占连续的八个 subgroup lane。
+- Mesh 顶点阶段需要图形设备支持 subgroup ballot/broadcast，载体元素占连续的八个 subgroup lane。扩展使用可选 `enable`，Composer 会去重并拒绝覆盖目标的显式 `disable`。没有扩展时资源包仍可加载，但签名 Mesh 载体被裁到屏幕外，不会回退显示小代理盒。
 - 每个模型面增加一个代理四边形。性能、阴影和第三方资源包兼容性仍需客户端基准验证。
 - `mesh` 不提供 Iris 或任意光影兼容。光影替换核心程序时仍需要专门的接入工作。
 
@@ -76,7 +92,7 @@
 }
 ```
 
-Native 把统一 IR 折回真正的原版物品模型元素，不需要 ModelUI 世界顶点着色器恢复几何。它只接受静止、严格轴对齐、无镜像的元素。三角面、剪切、三轴旋转、负行列式、零厚度、翻页贴图、发光面、`world.stretch` 和非 directional 光照都会明确拒绝，不会静默丢失。
+Native 把统一 IR 折回真正的原版物品模型元素，不需要 ModelUI 世界顶点着色器恢复几何。它接受静止盒子、26.3 方块元素支持的 Euler 旋转、UV 四分之一转和多材质。无法移入单元素旋转的骨骼旋转缩放、三角面、剪切、镜像负行列式、零厚度、翻页贴图、发光面、`world.stretch` 和非 directional 光照会明确拒绝，不会静默丢失。
 
 完整资源包中的 GUI 预览仍使用共享 Ray 数据。仅需要原版静态模型时使用：
 
@@ -84,7 +100,7 @@ Native 把统一 IR 折回真正的原版物品模型元素，不需要 ModelUI 
 python -X utf8 pack/make_pack.py --native-only --output native.zip
 ```
 
-该 ZIP 不包含任何核心着色器覆盖，也不含依赖定制文字着色器的 GUI 与 Wardrobe 预览。详细协议和动态 Native 研究见 [渲染后端](docs/RENDER_BACKENDS.md)。
+该 ZIP 不包含任何核心着色器覆盖，并将 PNG 裁成带透明边距的纯美术区域、重定 UV，从而移除 Ray 头部、几何与动画表以及 Mesh 描述符。它也不含依赖定制文字着色器的 GUI 与 Wardrobe 预览。`native_dynamic.plan` 可按相同刚体轨迹分组 Cube 并计算实体、更新频率和 LOD 策略，服务端调度器尚未实现。详细协议见 [渲染后端](docs/RENDER_BACKENDS.md)。
 
 ## Lightmap 数据旁路
 

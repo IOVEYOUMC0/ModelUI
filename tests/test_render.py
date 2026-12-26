@@ -356,28 +356,16 @@ class GuiTest(Rendered):
                 hit = subject.scene(5.).trace(*look(pixels((200, 140)))).nearest()[0]
                 self.compare(f"area_{kind}_{flags}", (200, 140), look, subject.scene(5.), mask=hit & expected.ravel())
 
-    # Camera anchors: the ruler, the action bar and the slider
+    # Fixed camera carriers: the Dialog studio.
 
-    RULER = [(row, turn, angle, zoom) for row, turn, angle, zoom in ((118, 1, 5, 4), (100, 1, 23, 4), (136, 1, 0, 9), (109, 1, 7, 20), (118, 0, 3, 4), (127, 0, 3, 30))]
-    SLIDER = (32, 0, 6, 4), (24, 0, 6, 0), (56, 0, 20, 7), (20, 0, 23, 4), (68, 1, 12, 16), (22, 1, 0, 4)
-    STEPS = {32: -4, 24: -3, 26: -2, 18: -1, 56: 0, 68: 1, 50: 2, 12: 3, 20: 4, 22: -4}
+    STUDIO = (0, 4), (6, 11), (12, 16), (18, 8), (23, 0)
     WINDOW = 320, 240
-    # The client lays out with ceil(width / scale) and projects with width / scale.
-    WINDOWS = (961, 720, 3), (962, 720, 3), (959, 720, 3), (641, 480, 2), (963, 480, 4)
 
     @classmethod
     def plan_cameras(cls):
         subject = Bench.subject("mirror")
-        for i, (top, turn, angle, zoom) in enumerate(cls.RULER):
-            Bench.gui(f"ruler_{i}", subject, 3.3, (41, 128 | 32 * turn | angle, zoom), (240, top - 1), cls.WINDOW)
-        for i, top in enumerate((154.5, 80)):
-            Bench.gui(f"away_{i}", subject, 3.3, (41, 160, 4), (240, top - 1), cls.WINDOW)
-        Bench.gui("bar", subject, 3.3, (42, 128 | 17, 6), (150, 170), cls.WINDOW)
-        for i, (width, fine, angle, zoom) in enumerate(cls.SLIDER):
-            Bench.gui(f"slider_{i}", subject, 3.3, (43, 128 | 32 * fine | angle, zoom), (160 - width, 150), cls.WINDOW)
-        for w, h, scale in cls.WINDOWS:
-            for width in cls.STEPS:
-                Bench.gui(f"slider_{w}_{width}", subject, 3.3, (43, 128 | 4, 4), (math.ceil(w / scale) // 2 - width, 100), (w, h), scale)
+        for i, (angle, zoom) in enumerate(cls.STUDIO):
+            Bench.gui(f"studio_{i}", subject, 3.3, (44, 128 | angle, zoom), (150, 170), cls.WINDOW)
 
     def check_camera(self, name, centre, span, turn, zoom, visible=None, size=WINDOW, scale=1):
         subject = Bench.subject("mirror")
@@ -389,35 +377,11 @@ class GuiTest(Rendered):
         inside = (np.abs(points - centre) < np.array(span) / 2 - 1).all(1)
         if visible:
             inside &= points[:, 1] < visible
-        # The left edge of the ruler carries its pointer, a slider its strip.
         self.compare(name, size, lambda p: camera.rays(card(p / scale, (x, y, *span), (90, 90))), subject.scene(3.3), mask=inside, allowed=2 * EDGE)
 
-    def test_ruler(self):
-        for i, (top, turn, angle, zoom) in enumerate(self.RULER):
-            delta = (118 - top) / 18
-            wave = (zoom + (0 if turn else delta)) % 32
-            self.check_camera(f"ruler_{i}", (178, 122), (154, 154), (angle + (delta if turn else 0)) / 24, .6 + .1 * (16 - abs(wave - 16)))
-        for i in range(2):
-            self.assertFalse(Bench.images[f"away_{i}"][..., 3].any())
-
-    def test_action_bar(self):
-        self.check_camera("bar", (160, 92), (144, 144), 17 / 24, 1.2)
-
-    def test_slider(self):
-        """Every corner derives the same step from the label width, also with the uniform font."""
-        for i, (width, fine, angle, zoom) in enumerate(self.SLIDER):
-            top = 151
-            self.check_camera(f"slider_{i}", (160, top - 84), (100, 100), (angle + self.STEPS[width] * (1 if fine else 3)) / 24, .6 + .1 * zoom, top - 84 + 50)
-            strip = Bench.images[f"slider_{i}"][top - 84 + 56 : top - 84 + 74, 32:288, 3]
-            self.assertTrue((strip > 0).all(), i)
-
-    def test_slider_in_uneven_windows(self):
-        """Windows whose width is no multiple of the GUI scale."""
-        for w, h, scale in self.WINDOWS:
-            for width, step in self.STEPS.items():
-                with self.subTest(window=(w, h, scale), step=step):
-                    self.check_camera(f"slider_{w}_{width}", (w / scale / 2, 101 - 84), (100, 100), (4 + 3 * step) / 24, 1., 101 - 84 + 50, (w, h), scale)
-
+    def test_studio(self):
+        for i, (angle, zoom) in enumerate(self.STUDIO):
+            self.check_camera(f"studio_{i}", (160, 92), (144, 144), angle / 24, .6 + .1 * zoom)
 
 class WorldTest(Rendered):
     """Item displays in the level pass."""

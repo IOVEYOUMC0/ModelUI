@@ -6,17 +6,26 @@
 
 # ModelUI-Lab
 
-**GPU-driven 3D rendering for vanilla Minecraft.**
+**Interactive 3D model viewing and rendering inside vanilla Minecraft Dialogs.**
 
-An experimental 3D model rendering framework for vanilla Minecraft clients.
+ModelUI-Lab uses Minecraft's native Dialog as its interface carrier, with custom fonts, transparent hit glyphs and text sprite objects as rendering entries. An offline compiler encodes model geometry, skeletons, animation, material references and spatial indexes into data textures. Client-side core GLSL shaders restore animated poses, evaluate visible surfaces and produce real-time 3D imagery during interface rendering.
 
-ModelUI-Lab uses native Minecraft resource packs and core shaders to encode model geometry, materials, skeletons, and animation data as GPU-readable resources. It enables real-time 3D model rendering without requiring client mods.
+The interaction layer uses native Dialog click regions as server input and combines client-side hover hints to reconstruct view direction and zoom. Players can rotate continuously through 360 degrees, zoom, change animations and inspect outfits inside the vanilla interface without installing a client mod.
 
-The project explores the limits of the vanilla client rendering pipeline and provides a reusable, extensible foundation for model rendering.
+The project also retains world-space, item and display-entity rendering plus Ray, Mesh and Native data paths, using them to explore the limits of the vanilla client rendering pipeline.
 
 > This project is still experimental. Some features and third-party compatibility paths have not yet been fully verified.
 
 ## Features
+
+### Dialog interaction
+
+- Native Dialogs carry a fixed large-model studio, animation actions, a camera toolbar and settings interfaces.
+- Custom bitmap, space and control fonts provide transparent hit regions, pixel spacing, hover hints and visible pixel icons.
+- Model sprite objects placed in text layout route ordinary interface draws through ModelUI's core shaders.
+- Four visible font icons directly control turn left, turn right, zoom out and zoom in. Each click commits immediately and retains the client pointer.
+- The studio keeps one large fixed model canvas without a long ruler list, repeated thumbnail models or a confirmation-based number slider.
+- Wrapped yaw and zoom phases let repeated clicks cross both ends and complete a full 360-degree inspection.
 
 ### Model Rendering
 
@@ -39,6 +48,7 @@ The project explores the limits of the vanilla client rendering pipeline and pro
 - GPU skeletal animation with continuous interpolation.
 - Bone visibility animation.
 - Dynamic animation state and playback parameter control.
+- Compile-time Molang parameter variants and logical playback progress for entity-backed or packet-driven displays.
 - Independent clocks, speed, and cycle phase for geometry animation and texture flipbooks.
 - Adaptive animation sampling and data texture encoding.
 
@@ -49,6 +59,8 @@ The project explores the limits of the vanilla client rendering pipeline and pro
 - Compact model and animation data encoding.
 - Decoupling of rendering logic from model resources.
 - Shared rendering core across multiple model instances.
+- A versioned Bukkit `ServicesManager` API for catalog queries, previews, animated carrier items, and managed world displays.
+- An optional background conversion coordinator that builds, validates, publishes and hot-reloads artifacts for `/modelui reload` or `/modelui convert`.
 
 ### Shader Composer
 
@@ -71,27 +83,37 @@ CraftEngine is not required by the project.
 
 ## How It Works
 
-ModelUI-Lab does not depend on client mods and does not create a separate display entity for every model bone.
+ModelUI-Lab does not depend on client mods and does not create a separate display entity for every model bone. “Vanilla client” describes the interface and rendering carrier. A Paper/Purpur server plugin can create Dialog content and respond to native control events.
 
-The model compiler encodes geometry, skeletons, animations, materials, and spatial indices into data textures. Core shaders on the client recognize model resources, decode the data, and evaluate poses and visible surfaces in real time.
+A Dialog viewing session combines four parts:
 
-GUI and world-space rendering use different carriers while sharing the same model data format and rendering core.
+1. **Interface carrier.** Native Dialogs provide a fixed model canvas, a toolbar, buttons and hover descriptions entirely inside the client interface.
+2. **Font and text entry.** Custom fonts provide fixed advances, transparent hit glyphs and visible pixel icons. Model sprites placed in the text layout cause ordinary interface draws to enter ModelUI's core shader.
+3. **Model data.** The offline compiler stores geometry, skeleton, animation, material and index data in textures. The client needs no display entity per bone and receives no per-frame pose stream.
+4. **Real-time rendering and reconstructed interaction.** GLSL evaluates the current animation, time, interface marker and camera parameters. The server immediately updates yaw and zoom from a selected studio icon.
 
 ```mermaid
 flowchart TD
     A[Model Assets] --> B[Model Compiler]
     B --> C[Data Textures]
-    C --> D[GPU Rendering Core]
-    D --> E[GUI Rendering]
-    D --> F[World Rendering]
-    D --> G[Item Rendering]
+    C --> D[GLSL Model Renderer]
+    E[Vanilla Dialog] --> F[Custom Font and Text Layout]
+    F --> D
+    F --> G[Clickable Font Icons and Hover Hints]
+    G --> H[Server Camera State]
+    H --> E
+    D --> I[360-degree Model View]
+    C --> J[World, Item and Display Rendering]
 ```
+
+ModelUI does not receive arbitrary continuous mouse coordinates. Dialog hover hints remain client-side and never send pointer position to the server. The studio maps four clickable pixel icons into discrete camera and zoom states. Wrapping those states supplies a full 360-degree inspection.
 
 ## Compatibility
 
 | Environment | Status |
 | --- | --- |
-| Minecraft 26.3 | Supported |
+| Minecraft 26.3 vanilla client | Supported |
+| Paper / Purpur 26.3 Dialog API | Server-side interaction carrier |
 | Vanilla OpenGL renderer | Verified |
 | Vanilla Vulkan renderer | Verified |
 | CraftEngine | Optional integration; real-server verification pending |
@@ -126,11 +148,12 @@ See the project verification documentation for test environments, performance me
 - Only the specified Minecraft client version is currently supported.
 - Compatibility with every third-party core shader and shader pack is not guaranteed.
 - Some advanced animation features are not yet implemented.
-- The `mesh` backend currently accepts static world item models. GUI previews still use the shared ray core.
-- The Native backend accepts only static, axis-aligned boxes without mirroring and cannot represent triangles, shears, animation or flipbooks.
+- The `mesh` backend remains experimental and accepts static world item models on devices with eight-lane subgroup support. Without the extension the pack still compiles, but Mesh carriers are not drawn. GUI previews keep using the shared ray core.
+- The Native backend accepts static boxes and 26.3 cuboid Euler rotations. It cannot represent skeletal rotation or scale, triangles, shears, animation or flipbooks.
 - The lightmap alpha data side channel is an experimental build option disabled by default and still requires OpenGL and Vulkan client validation.
 - New models and animations still require rebuilding and loading the resource pack.
 - Runtime parameters are limited by the data channels exposed by the vanilla client.
+- The server cannot obtain arbitrary continuous pointer coordinates. Hover hints remain client-side. Interaction state is reconstructed from studio icon hits.
 - Low-end GPUs and additional hardware configurations still require further testing.
 
 ## Roadmap
@@ -156,6 +179,9 @@ Project documentation covers:
 - [New model options](MODEL_OPTIONS_EN.md)
 - [Render backends and Iris compatibility levels](docs/RENDER_BACKENDS.md)
 - [Backend measurements](docs/PERFORMANCE.md)
+- [External plugin API](docs/PLUGIN_API_EN.md)
+- [Commands and plugin modules](docs/COMMANDS_EN.md)
+- [Dialog interaction and font rendering model](docs/INTERACTION_MODEL_EN.md)
 
 ## Contributing
 

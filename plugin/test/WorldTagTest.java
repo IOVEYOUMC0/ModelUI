@@ -45,8 +45,8 @@ public final class WorldTagTest {
         check(WorldTag.speed(".5") == 2 && WorldTag.speed("2") == 5 && WorldTag.speed("0") == WorldTag.PAUSED, "short speeds");
         for (String raw : List.of("", "x", ".", "-1", "1.1", "NaN", "1e1", "100")) check(WorldTag.speed(raw) == -1, "reject " + raw);
 
-        check(GalleryCommand.scale("1") == 1 && GalleryCommand.scale("0.5") == .5f && GalleryCommand.scale("16") == 16, "scales");
-        for (String raw : List.of("0", "17", "-1", "NaN", "0.01", "1f", "")) check(GalleryCommand.scale(raw) == 0, "reject scale " + raw);
+        check(WorldCommand.scale("1") == 1 && WorldCommand.scale("0.5") == .5f && WorldCommand.scale("16") == 16, "scales");
+        for (String raw : List.of("0", "17", "-1", "NaN", "0.01", "1f", "")) check(WorldCommand.scale(raw) == 0, "reject scale " + raw);
         check(WorldPreview.range(0, 1) == 1 && WorldPreview.range(0, 3) == 3 && WorldPreview.range(2, 3) == 1.5f, "view range");
         check(WorldPreview.range(100, 1) == 4 && WorldPreview.range(.5, 1) == 1 && WorldPreview.range(0, 16) == 4, "view range limits");
         for (int clip = 0; clip < 16; ++clip) for (int yaw = 0; yaw < 64; yaw += 7) for (int pitch = 0; pitch < 16; ++pitch) for (int zoom = 0; zoom < 16; zoom += 5) {

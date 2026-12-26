@@ -9,69 +9,25 @@ layout(location=LAB_LOC_WIRE) flat out uvec4 labWire[5];
 vec4 labSwing;                  // sine and cosine of the yaw, sine of the pitch, field of view
 vec3 labFrame,labCentre;
 int labFree;                    // the 22 bits of an instance tag, -1 without one
-ivec2 labStyle,labDial;
+ivec2 labStyle;
 float labLens;
 #include <modelui:scene.glsl>
 
-// A vanilla confirmation dialog scrolls rows in GUI pixels. Four 18px intervals separate
-// anchors. Exactly one anchor spans the fixed index mark. Models, skins and clothes all
-// arrive as 8px glyphs whose top is one pixel above the line.
+// Fixed large studio carriers use tag 44. Ordinary player objects and text never share it.
 bool labCameraTag(ivec3 tag){
-    return tag.r>=41 && tag.r<=43 && (tag.g&192)==128 && (tag.g&31)<24 && (tag.b&96)!=96
-        && (tag.r==41 || (tag.b&31)<=16);
-}
-// Default 26.3 GUI text advance: six per digit, minus and E, two per dot. Two copies of the
-// slider value in a centered label give one advance of displacement. Keep this table paired
-// with PreviewSlider and PreviewTest. The uniform font adds 4px, moving the left by 2.
-int labSliderStep(int w){
-    const int widths[9]=int[9](32,24,26,18,56,68,50,12,20);
-    const int uniformWidths[9]=int[9](22,15,19,13,39,46,36,10,16);
-    for(int i=0;i<9;i++)if(w==widths[i] || w==uniformWidths[i])return i-4;
-    return 0;
+    return tag.r==44 && (tag.g&192)==128 && (tag.g&31)<24
+        && (tag.b&96)!=96 && (tag.b&31)<=16;
 }
 bool labCameraAnchor(ivec3 tag,ivec2 corner,bool player,out float yaw){
-    float top=labPosition.y-float(corner.y)*8.+1.;
     float mid=1./abs(labProjection[0][0]);
-    if(tag.r!=41){
-        bool slider=tag.r==43;
-        float height=2./abs(labProjection[1][1]);
-        int angle=tag.g&31;
-        if(slider){
-            float left=labPosition.x-float(corner.x)*8.;
-            // The client rounds the width up for the layout, but not for the projection
-            int offset=labSliderStep(int(round(floor(ceil(2.*mid-.01)*.5+.01)-left)));
-            labDial=ivec2(offset+4,tag.g&63);
-            angle+=offset*((tag.g&32)!=0?1:3);
-        }
-        yaw=fract(float(angle)/24.);
-        labLens=.6+.1*float(tag.b&31);
-        labCoord=vec2(corner)-.5;
-        vec2 span=vec2(player?106.:100.,100.)*(slider?1.:1.44);
-        if(slider){
-            // The same interpolant drives the model and the tick strip. Only
-            // the skin pass needs to draw the strip behind a wardrobe layer.
-            labCoord.x*=260./span.x;
-            if(corner.y!=0)labCoord.y=.76;
-        }
-        float y=slider?top-84.:min(height*.5,height-148.);
-        gl_Position=labProjection*labModelview*vec4(vec2(mid,y)+labCoord*span,labPosition.z,1.);
-        return true;
-    }
-    // 33px header + 4px text padding + 1 blank line + 4 two-line rows.
-    float delta=(118.-top)/18.;
-    if(delta < -2. || delta >= 2.){
-        gl_Position=vec4(2.,2.,0.,1.);
-        return false;
-    }
-    bool turn=(tag.g&32)!=0;
-    yaw=fract((float(tag.g&31)+(turn?delta:0.))/24.);
-    float p=mod(float(tag.b&31)+(turn?0.:delta),32.);
-    labLens=.6+.1*(16.-abs(p-16.));
-    vec2 span=vec2(player?164.:154.,154.);
+    if(tag.r!=44)return false;
+    float height=2./abs(labProjection[1][1]);
+    yaw=fract(float(tag.g&31)/24.);
+    labLens=.6+.1*float(tag.b&31);
     labCoord=vec2(corner)-.5;
-    if(corner.x==0)labCoord.x-=18./span.x;
-    vec2 xy=vec2(mid+18.,122.)+labCoord*span;
-    gl_Position=labProjection*labModelview*vec4(xy,labPosition.z,1.);
+    vec2 span=vec2(player?106.:100.,100.)*1.44;
+    float y=min(height*.5,height-148.);
+    gl_Position=labProjection*labModelview*vec4(vec2(mid,y)+labCoord*span,labPosition.z,1.);
     return true;
 }
 
@@ -118,11 +74,6 @@ void labPlayerVertex(ivec2 corner, ivec3 tag, bool outfit){
     int flags=tag.b;
     float manualYaw=0.;
     if(labCameraTag(tag)){
-        // Restrict the extra color range to the right-hand glyph of the ruler.
-        float x=labPosition.x-float(corner.x)*8.-1./abs(labProjection[0][0]);
-        if(tag.r==41 && abs(x-104.)>12.)return;
-        if(tag.r==43 && (x < -90. || x > 1.))return;
-        if(tag.r==42 && abs(labPosition.y-float(corner.y)*8.+69.-2./abs(labProjection[1][1]))>8.)return;
         if(!labCameraAnchor(tag,corner,true,manualYaw))return;
         flags=((tag.b>>5)&3)|((tag.b&128)>>2);
     }else if(tag.r!=41 || tag.g!=212 || tag.b<128)return;
@@ -193,7 +144,6 @@ void labFindTile(){
     labLow=labSwing=vec4(0.);
     labHigh=labFrame=labCentre=vec3(0.);
     labStyle=ivec2(0);
-    labDial=ivec2(-1,0);
     labLens=0.;
     labFree=-1;
     labGlass=false;
@@ -231,7 +181,7 @@ void labCheckTile(){
     labFindTile();
     for(int i=0;i<5;i++)labWire[i]=uvec4(0u);
     if(labTile.w==0)return;
-    labSend(int(labSwing.w)|(labDial.x+1)<<8,labStyle.y|labDial.y<<8);
+    labSend(int(labSwing.w),labStyle.y);
     uvec3 centre=labHalves(labCentre);
     labWire[3]=uvec4(centre.x|centre.y<<16,centre.z|uint(labStyle.x)<<16|(labLens>0.?1u<<21:0u)|uint(labColor.a*255.+.5)<<22,floatBitsToUint(labSwing.xy));
     labWire[4]=uvec4(floatBitsToUint(labSwing.z),floatBitsToUint(labFrame));

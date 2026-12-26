@@ -7,9 +7,7 @@ import io.papermc.paper.registry.data.dialog.action.DialogAction;
 import io.papermc.paper.registry.data.dialog.body.DialogBody;
 import io.papermc.paper.registry.data.dialog.type.DialogType;
 import java.util.EnumSet;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
@@ -62,8 +60,8 @@ final class PreviewViews {
         PREVIOUS(46, "prev"), SWITCH(48, "chest"), GRID(49, "grid"), EXIT(50, "close"), NEXT(52, "next"),
         TRY_ON(51, "try"), OPEN_DIALOG(-1, "dialog"), OPEN_WARDROBE(-1, "wardrobe"),
         MENU(-1, "menu"), POSE(-1, "pose"), TURN(-1, "turn"), ARMS(-1, "arms"), CLEAR(-1, "clear"),
-        CAMERA(-1, "camera"), BACK(-1, "back"), SLIDE(-1, "slide"), PRECISION(-1, "precision"),
-        RESET_SLIDER(-1, "reset_slider"), ZOOM(-1, "zoom"), TURN_WHEEL(-1, "turn_wheel"), ORBIT(-1, "orbit");
+        CAMERA(-1, "camera"), BACK(-1, "back"), YAW_LEFT(-1, "yaw_left"), YAW_RIGHT(-1, "yaw_right"),
+        ZOOM_OUT(-1, "zoom_out"), ZOOM_IN(-1, "zoom_in");
 
         final int slot;
         final String id;
@@ -206,13 +204,12 @@ final class PreviewViews {
         private final Target target;
         private final String prefix = "page/" + UUID.randomUUID() + "/";
         private final EnumSet<Action> bound = EnumSet.noneOf(Action.class);
-        private final Map<String, PreviewCamera> marks = new HashMap<>();
-        private final PreviewSlider slider;
+        private final PreviewCamera camera;
 
         Page(Target target) { this(target, null); }
-        Page(Target target, PreviewSlider slider) { this.target = target; this.slider = slider; }
+        Page(Target target, PreviewCamera camera) { this.target = target; this.camera = camera; }
         Target target() { return target; }
-        PreviewSlider slider() { return slider; }
+        PreviewCamera camera() { return camera; }
         int index() { return target.index(); }
 
         // Buttons and model pictures share the exact same set of allowed actions.
@@ -220,22 +217,6 @@ final class PreviewViews {
             bound.add(action);
             return Key.key(NAMESPACE, prefix + action.id);
         }
-
-        Key bindMark(int value, PreviewCamera selected) {
-            String key = prefix + "mark/" + value;
-            marks.put(key, selected);
-            return Key.key(NAMESPACE, key);
-        }
-
-        PreviewCamera mark(String value) { return marks.get(value); }
-
-        Key bindContinuation(int phase, PreviewCamera selected) {
-            String key = prefix + "continue/" + phase;
-            marks.put(key, selected);
-            return Key.key(NAMESPACE, key);
-        }
-
-        boolean continues(String value) { return value.startsWith(prefix + "continue/") && marks.containsKey(value); }
 
         Action action(String value) {
             if (!value.startsWith(prefix)) return null;
@@ -250,7 +231,7 @@ final class PreviewViews {
 
         ActionButton button(String label, TextColor color, Action action, Component tooltip) {
             var button = ActionButton.builder(Component.text(label, color))
-                .width((slider == null && target.view() == View.DIALOG) || action == Action.EXIT || action == Action.BACK ? 110 : 82)
+                .width((camera == null && target.view() == View.DIALOG) || action == Action.EXIT || action == Action.BACK ? 110 : 82)
                 .action(DialogAction.customClick(bind(action), null));
             if (tooltip != null) button.tooltip(tooltip);
             return button.build();
@@ -294,11 +275,11 @@ final class PreviewViews {
     }
 
     static Component detail(Catalog catalog, Page page) {
-        ClickEvent<?> drag = ClickEvent.custom(page.bind(Action.SLIDE));
-        return Component.empty().append(picture(catalog.get(page.index()), DIALOG, page.target().clip(), drag, null))
+        ClickEvent<?> studio = ClickEvent.custom(page.bind(Action.CAMERA));
+        return Component.empty().append(picture(catalog.get(page.index()), DIALOG, page.target().clip(), studio, null))
             .append(Component.text("\n".repeat(11) + catalog.counter(page.index()) + "  ·  ", MINT))
-            .append(Component.text("点图开滑条", COPPER).clickEvent(drag))
-            .append(Component.text("  ·  滚轮缩放", MINT).clickEvent(ClickEvent.custom(page.bind(Action.CAMERA))));
+            .append(Component.text("点图进入模型工作室", COPPER).clickEvent(studio))
+            .append(Component.text("  ·  按钮旋转与缩放", MINT).clickEvent(studio));
     }
 
     static Dialog dialog(Catalog catalog, Page page) {

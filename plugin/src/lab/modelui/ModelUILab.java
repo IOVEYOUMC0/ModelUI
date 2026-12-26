@@ -2,20 +2,17 @@ package lab.modelui;
 
 import java.util.List;
 import java.util.logging.Level;
+import lab.modelui.api.ModelUIService;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.event.Listener;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.plugin.ServicePriority;
 
 public final class ModelUILab extends JavaPlugin {
-    static final String PERMISSION = "modelui.preview";
-
-    static final String WORLD = "modelui.world";
-    static final String WORLD_CLEAR_ALL = "modelui.world.clearall";
-
-    private PreviewSessions sessions;
-    private WorldPreview world;
-    private GalleryCommand gallery;
+    private ModelUIRuntime runtime;
+    private ModelUICommand command;
+    private ConverterService converter;
     private Listener craftEngine;      // Not by its own type, its class needs CraftEngine
     private Runnable craftEngineEnd = () -> { };
 
@@ -33,27 +30,32 @@ public final class ModelUILab extends JavaPlugin {
     }
 
     @Override public void onEnable() {
-        Catalog catalog = Catalog.load(getDataFolder().toPath().resolve("models.tsv"), getLogger()::warning);
-        sessions = new PreviewSessions(this, catalog);
-        world = new WorldPreview(this);
-        gallery = new GalleryCommand(catalog, sessions, world);
-        getServer().getPluginManager().registerEvents(sessions, this);
-        getServer().getPluginManager().registerEvents(world, this);
+        saveDefaultConfig();
+        converter = new ConverterService(this);
+        runtime = new ModelUIRuntime(this);
+        Catalog catalog = ModelUIStorage.startup(this);
+        runtime.start(catalog);
+        command = new ModelUICommand(new PreviewCommand(runtime), new WorldCommand(runtime),
+            new AdminCommand(this, runtime, converter));
+        getServer().getServicesManager().register(ModelUIService.class, runtime.api(), this, ServicePriority.Normal);
         if (craftEngine != null) getServer().getPluginManager().registerEvents(craftEngine, this);
         getLogger().info("已载入 " + catalog.size() + " 款模型和 " + (catalog.looks() - 1) + " 套时装。");
     }
 
     @Override public void onDisable() {
-        if (sessions != null) sessions.closeAll();
-        if (world != null) world.clear(null);
+        if (runtime != null && runtime.api() != null) {
+            getServer().getServicesManager().unregister(ModelUIService.class, runtime.api());
+        }
+        if (converter != null) converter.close();
+        if (runtime != null) runtime.stop();
         craftEngineEnd.run();
     }
 
     @Override public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
-        return gallery.execute(sender, args);
+        return this.command.execute(sender, args);
     }
 
     @Override public List<String> onTabComplete(CommandSender sender, Command command, String label, String[] args) {
-        return gallery.complete(sender, args);
+        return this.command.complete(sender, args);
     }
 }

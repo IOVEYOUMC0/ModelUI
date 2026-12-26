@@ -23,7 +23,14 @@ bool labCheckRaster(){
     int signature=value>>8;
     bool primary=signature==LAB_RASTER_MAGIC,basis=signature==LAB_RASTER_BASIS;
     if(!primary && !basis)return false;
-    int lighting=-1,index=-1,qbits;
+#if !defined(GL_KHR_shader_subgroup_basic) || !defined(GL_KHR_shader_subgroup_ballot)
+    // The feature is optional. A signed carrier must never fall through to the tiny proxy
+    // and render garbage when subgroup operations are unavailable.
+    gl_Position=vec4(2.,2.,2.,1.);
+    return true;
+#else
+    int lighting=-1,index=-1,qbits=0;
+    bool descriptorOk=true;
     if(primary){
         lighting=(value>>6)&3;
         int dx=(value&7)-3,dy=((value>>3)&7)-3;
@@ -31,11 +38,13 @@ bool labCheckRaster(){
         else if(dx==1 && dy==2){index=1;qbits=7;}
         else if(dx==-1 && dy==3){index=2;qbits=5;}
         else if(dx==2 && dy==3){index=3;qbits=1;}
-        else return false;
-    }else qbits=value&7;
-    if(qbits<0 || qbits>7)return false;
-    if(gl_SubgroupSize<8u)return false;
-    float code=float(primary?index:8+qbits);
+        else descriptorOk=false;
+    }else{
+        qbits=value&7;
+        if(qbits<0 || qbits>7)descriptorOk=false;
+    }
+    if(gl_SubgroupSize<8u){gl_Position=vec4(2.,2.,2.,1.);return true;}
+    float code=descriptorOk?float(primary?index+4*lighting:16+qbits):-1.;
     vec3 q=labRasterCorner(qbits);
     vec4 packedPosition=vec4(labPosition,code);
     vec4 positions[8];vec3 corners[8];
@@ -58,6 +67,18 @@ bool labCheckRaster(){
     LAB_RASTER_READ(112)
     LAB_RASTER_READ(120)
 #undef LAB_RASTER_READ
+    int primaryCount=0,basisCount=0,lamp=-1;
+    for(int i=0;i<8;i++){
+        int c=int(positions[i].w+.5);
+        if(c>=0 && c<16){
+            primaryCount++;
+            int here=c>>2;
+            if(lamp<0)lamp=here;
+            else if(lamp!=here){gl_Position=vec4(2.,2.,2.,1.);return true;}
+        }else if(c>=16 && c<=23)basisCount++;
+        else{gl_Position=vec4(2.,2.,2.,1.);return true;}
+    }
+    if(primaryCount!=4 || basisCount!=4){gl_Position=vec4(2.,2.,2.,1.);return true;}
     // Centered least-squares affine fit. Scaling the 0.02-wide carrier to about unit
     // size keeps the 3x3 normal equations well conditioned on 32-bit GPUs.
     vec3 qm=vec3(0.),pm=vec3(0.);
@@ -68,9 +89,17 @@ bool labCheckRaster(){
         vec3 qa=(corners[i]-qm)*50.,pa=positions[i].xyz-pm;
         qq+=outerProduct(qa,qa);pq+=outerProduct(pa,qa);
     }
-    if(abs(determinant(qq))<1e-8)return false;
+    if(abs(determinant(qq))<1e-8){gl_Position=vec4(2.,2.,2.,1.);return true;}
     mat3 affine=pq*inverse(qq);
-    if(abs(determinant(affine))<1e-8)return false;
+    if(abs(determinant(affine))<1e-8){gl_Position=vec4(2.,2.,2.,1.);return true;}
+    float residual=0.,reach=0.;
+    for(int i=0;i<8;i++){
+        vec3 qa=(corners[i]-qm)*50.,p=positions[i].xyz;
+        if(any(isnan(p)) || any(isinf(p)) || any(isnan(qa)) || any(isinf(qa))){gl_Position=vec4(2.,2.,2.,1.);return true;}
+        residual=max(residual,length(p-(pm+affine*qa)));
+        reach=max(reach,length(p-pm));
+    }
+    if(!(residual<=max(1e-4,.02*reach))){gl_Position=vec4(2.,2.,2.,1.);return true;}
     float mirror=determinant(affine)<0.?-1.:1.;
     labRasterEmpty();
     if(basis){gl_Position=vec4(2.,2.,2.,1.);return true;}
@@ -83,17 +112,17 @@ bool labCheckRaster(){
     int target=mirror<0.?swap[index]:index;
     ivec2 targetDescriptor=at+cells[target]-cells[index];
     ivec2 record=targetDescriptor+records[target]-cells[target];
-    if(any(lessThan(record,ivec2(0))) || any(greaterThanEqual(record+1,atlasSize)))return false;
+    if(any(lessThan(record,ivec2(0))) || any(greaterThanEqual(record+1,atlasSize))){gl_Position=vec4(2.,2.,2.,1.);return true;}
     ivec3 a=labRasterFetch(record),b=labRasterFetch(record+ivec2(1,0));
     ivec3 c=labRasterFetch(record+ivec2(0,1)),e=labRasterFetch(record+ivec2(1,1));
     int wx=a.x<<8|a.y,wy=a.z<<8|c.x,wz=c.y<<8|c.z;
     vec3 authored=vec3(float(wx-32768),float(wy-32768),float(wz-32768))*(1./512.);
-    if(any(lessThan(authored,vec3(-16.01))) || any(greaterThan(authored,vec3(32.01))))return false;
+    if(any(lessThan(authored,vec3(-16.01))) || any(greaterThan(authored,vec3(32.01)))){gl_Position=vec4(2.,2.,2.,1.);return true;}
     int u=b.x|((b.z&7)<<8),v=b.y|(((b.z>>3)&7)<<8);
     ivec2 art=targetDescriptor+ivec2(u,v)-1024;
-    if(any(lessThan(art,ivec2(0))) || any(greaterThanEqual(art,atlasSize)))return false;
+    if(any(lessThan(art,ivec2(0))) || any(greaterThanEqual(art,atlasSize))){gl_Position=vec4(2.,2.,2.,1.);return true;}
     vec3 normalRaw=vec3(e-128)*(1./127.);
-    if(dot(normalRaw,normalRaw)<.25)return false;
+    if(dot(normalRaw,normalRaw)<.25){gl_Position=vec4(2.,2.,2.,1.);return true;}
 
     vec3 posed=pm+affine*((authored-qm)*50.);
     vec3 normal=normalize(transpose(inverse(affine))*normalRaw);
@@ -107,4 +136,5 @@ bool labCheckRaster(){
     LAB_SHARE(lit,vec4(fog_spherical_distance(posed),fog_cylindrical_distance(posed),uv));
 #endif
     return true;
+#endif
 }

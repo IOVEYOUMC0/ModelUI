@@ -121,6 +121,7 @@ def assets(tag, size, space, options):
         elements = [{
             "from": element["from"], "to": element["to"], "shade": False,
             "faces": {name: {**face, "texture": "#d"} for name, face in element["faces"].items()},
+            **({"rotation": element["rotation"]} if "rotation" in element else {}),
         } for element in native["elements"]]
     elif raster:
         # A 2x2 descriptor block sits at the top-left of each 4x6 face block. Carrier

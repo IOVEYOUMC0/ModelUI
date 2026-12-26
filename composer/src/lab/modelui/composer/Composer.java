@@ -10,6 +10,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Finds the shaders which a 26.3 client would really use, puts the renderer into them and returns a plan. Nothing is
@@ -19,6 +21,7 @@ public final class Composer {
     /** Our files live in an overlay of their own. This file in it remembers what was written. */
     static final String RECORD = "modelui.json";
     private static final String CORE = "assets/minecraft/shaders/";
+    private static final Pattern EXTENSION = Pattern.compile("(?m)^\\s*#extension\\s+([A-Za-z0-9_]+)\\s*:\\s*(require|enable|warn|disable)\\b");
 
     private final Module module;
     private final Adapter adapter;
@@ -319,7 +322,7 @@ public final class Composer {
                 origins.put(name.substring(name.indexOf('/') + 1), layer == null ? "原版" : layer.isEmpty() ? "资源包" : layer);
                 String clean = Injector.strip(base[s]);
                 if (clean == null) early.add(Problem.error("injected", name, "含有被改动过的 ModelUI 接入代码", "改用接入前的原始文件"));
-                else base[s] = clean;
+                else base[s] = extensions(name,clean,early);
             }
             Injector.Pair pair = early.isEmpty() ? Injector.compose(adapter, program, base[0], base[1], source) : new Injector.Pair(null, null, Map.of(), early);
             if (!trouble.isEmpty()) throw trouble.getFirst();
@@ -340,6 +343,51 @@ public final class Composer {
         }
         compiled(report, compiled);
         return out;
+    }
+
+    /**
+     * Adds optional GLSL extensions from module.json after #version. Existing require/enable/warn
+     * declarations already cover the need and are left alone. An explicit disable is a conflict:
+     * silently re-enabling it or emitting duplicate declarations would make the result driver-dependent.
+     */
+    private String extensions(String name, String text, List<Problem> problems) {
+        Object all = module.info.get("extensions");
+        if (all == null) return text;
+        if (!(all instanceof Map<?, ?> byFile)) {
+            problems.add(Problem.error("module", Module.INFO, "extensions 应为文件名到扩展数组的对象", "重新生成模块包"));
+            return text;
+        }
+        Object wanted = byFile.get(name);
+        if (wanted == null) return text;
+        if (!(wanted instanceof List<?> names)) {
+            problems.add(Problem.error("module", Module.INFO, "extensions." + name + " 应为数组", "重新生成模块包"));
+            return text;
+        }
+        Map<String, String> existing = new LinkedHashMap<>();
+        Matcher match = EXTENSION.matcher(text);
+        while (match.find()) existing.putIfAbsent(match.group(1), match.group(2));
+        StringBuilder add = new StringBuilder();
+        for (Object value : names) {
+            if (!(value instanceof String extension) || !extension.matches("[A-Za-z0-9_]+")) {
+                problems.add(Problem.error("module", Module.INFO, "扩展名无效 " + value, "重新生成模块包"));
+                continue;
+            }
+            String mode = existing.get(extension);
+            if ("disable".equals(mode)) {
+                problems.add(Problem.error("extension", name, "目标着色器显式禁用了 " + extension,
+                    "移除原有的 #extension " + extension + " : disable 后再合成"));
+            } else if (mode == null) {
+                add.append("#extension ").append(extension).append(" : enable\n");
+                existing.put(extension, "enable");
+            }
+        }
+        if (add.isEmpty()) return text;
+        int lineEnd = text.indexOf('\n');
+        if (lineEnd < 0 || !text.substring(0, lineEnd).stripLeading().startsWith("#version")) {
+            problems.add(Problem.error("extension", name, "着色器没有首行 #version，无法安全放置扩展", "保留该版原版的 #version 行"));
+            return text;
+        }
+        return text.substring(0, lineEnd + 1) + add + text.substring(lineEnd + 1);
     }
 
     private List<Problem> compile(Adapter.Program program, String[] base, Injector.Pair pair, Preprocessor.Includes includes) throws IOException {

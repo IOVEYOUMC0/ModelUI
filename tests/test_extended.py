@@ -14,8 +14,10 @@ from PIL import Image
 
 import encode
 import backends
+import composer
 import ir
 import make_pack
+import native_dynamic
 import world
 from reference import Tile
 
@@ -98,6 +100,9 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(make_pack.feature_prefix("entry_text_vertex", mesh=True), "")
         self.assertEqual(make_pack.feature_prefix("entry_item_fragment", lightmap_telemetry=True),
                          "#define LAB_LIGHTMAP_TELEMETRY\n")
+        raster=Path(__file__).resolve().parents[1].joinpath("pack/shaders/raster.glsl").read_text("utf8")
+        self.assertIn("#if !defined(GL_KHR_shader_subgroup_basic) || !defined(GL_KHR_shader_subgroup_ballot)",raster)
+        self.assertIn("gl_Position=vec4(2.,2.,2.,1.);",raster)
 
 
 class TextureClockTest(unittest.TestCase):
@@ -252,19 +257,35 @@ class NativeBackendTest(unittest.TestCase):
 
     def test_native_refuses_geometry_vanilla_cannot_represent(self):
         model, _, _ = cube()
-        model.cubes[0].rotation = (10, 0, 0)
         options = {"backend": "native"}
-        with self.assertRaisesRegex(ValueError, "非轴对齐"):
-            encode.encode(model, ir.build_motions(model, options), options)
-        model, _, _ = cube()
         triangle = ir.Triangle("tri", 0, ((0, 0, 0), (1, 0, 0), (0, 1, 0)), ((0, 0), (1, 0), (0, 1)), 0)
         model.triangles.append(triangle)
         with self.assertRaisesRegex(ValueError, "任意三角面"):
             encode.encode(model, ir.build_motions(model, options), options)
         model, _, _ = cube("native")
         model.cubes[0].scale = (-1, 1, 1)
-        with self.assertRaisesRegex(ValueError, "负行列式"):
+        with self.assertRaisesRegex(ValueError, "负缩放|负行列式"):
             encode.encode(model, ir.build_motions(model, options), options)
+        model, _, _ = cube("native")
+        model.bones[0].rotation = (10, 0, 0)
+        with self.assertRaisesRegex(ValueError, "骨骼旋转"):
+            encode.encode(model, ir.build_motions(model, options), options)
+
+    def test_native_preserves_item_rotation_uv_rotation_and_multiple_materials(self):
+        model, _, _ = cube("native")
+        cube0=model.cubes[0]
+        cube0.rotation=(18,-27,36)
+        second=np.full((8,8,4),180,np.uint8); second[...,3]=255
+        model.textures.append(ir.Texture(Image.fromarray(second,"RGBA")))
+        cube0.faces=[ir.Face(i%2,(0,0,4,4),rotation=1 if i==0 else 0) for i in range(6)]
+        image,_,space=encode.encode(model,ir.build_motions(model,{"backend":"native"}),{"backend":"native"})
+        assets,_=world.assets("native",image.size,space,{"backend":"native"})
+        shape=next(v for k,v in assets.items() if "models/item" in k)
+        element=shape["elements"][0]
+        self.assertEqual((element["rotation"]["x"],element["rotation"]["y"],element["rotation"]["z"]),(18.0,-27.0,36.0))
+        self.assertEqual(element["faces"]["east"]["rotation"],90)
+        self.assertEqual({face["texture"] for face in element["faces"].values()},{"#d"})
+        self.assertGreater(len({tuple(round(x,3) for x in face["uv"]) for face in element["faces"].values()}),1)
 
     def test_native_only_zip_contains_no_core_shader_override(self):
         from test_pack import project
@@ -284,6 +305,33 @@ class NativeBackendTest(unittest.TestCase):
                 self.assertTrue(any(name.endswith("box.png") for name in names))
                 self.assertTrue(any("/models/item/box.json" in name for name in names))
                 self.assertTrue(any("/items/box.json" in name for name in names))
+                sprite=next(name for name in names if name.endswith("box.png"))
+                with Image.open(io.BytesIO(archive.read(sprite))) as art:
+                    self.assertEqual(art.width,64)
+                    self.assertLess(art.height,12)
+                    self.assertNotEqual(tuple(art.getpixel((0,0))[:3]),encode.MAGIC[0])
+                shape=json.loads(archive.read(next(name for name in names if "/models/item/box.json" in name)))
+                for face in shape["elements"][0]["faces"].values():
+                    self.assertTrue(0<=face["uv"][1]<=16 and 0<=face["uv"][3]<=16)
+
+    def test_dynamic_plan_groups_equal_rigid_tracks_and_applies_policy(self):
+        texture=ir.Texture(Image.new("RGBA",(4,4),(255,)*4))
+        faces=[ir.Face(0,(0,0,4,4)) for _ in range(6)]
+        bones=[ir.Bone("root"),ir.Bone("left",0),ir.Bone("right",0)]
+        cubes=[ir.Cube(f"c{i}",b,(0,0,0),(2,2,2),(0,0,0),(0,0,0),faces) for i,b in enumerate((0,0,1,2))]
+        def sample(times):
+            pose=np.broadcast_to(np.eye(4)[:3,:],(len(times),3,3,4)).copy()
+            pose[:,1,1,3]=pose[:,2,1,3]=times
+            return pose,np.ones((len(times),3),bool)
+        result=native_dynamic.plan(ir.Model(bones=bones,cubes=cubes,textures=[texture]),
+                                   [ir.Motion("move",1,"loop",sample)],
+                                   {"max_entities":1,"update_hz":5,"lod_distance":48})
+        self.assertEqual(result["entities"],2)
+        self.assertEqual(result["moving_entities"],1)
+        self.assertEqual(sorted(sorted(g["cubes"]) for g in result["groups"]),[[0,1],[2,3]])
+        self.assertFalse(result["within_limit"])
+        self.assertEqual(result["policy"]["update_ticks"],4)
+        self.assertEqual(result["transform_updates_per_second"],5)
 
 
 class TelemetryTest(unittest.TestCase):
@@ -326,6 +374,18 @@ class TelemetryTest(unittest.TestCase):
                 patched = archive.read(make_pack.CORE + "lightmap.fsh").decode("utf8")
             self.assertTrue(manifest["lightmap_telemetry"])
             self.assertIn("labLightmapByte", patched)
+            with ZipFile(output / make_pack.MODULE) as module:
+                self.assertIn(make_pack.CORE + "lightmap.fsh",module.namelist())
+                self.assertIn("labLightmapByte",module.read(make_pack.CORE+"lightmap.fsh").decode())
+                entry=module.read(make_pack.INCLUDE+"entry_item_fragment.glsl").decode()
+                self.assertEqual(entry.count("#define LAB_LIGHTMAP_TELEMETRY"),1)
+            standalone=Path(folder)/"standalone.zip"
+            code,text=composer.run("standalone","--module",output/make_pack.MODULE,"--output",standalone)
+            self.assertEqual(code,0,text)
+            with ZipFile(standalone) as archive:
+                self.assertIn("labLightmapByte",archive.read(make_pack.CORE+"lightmap.fsh").decode())
+                entry=archive.read(make_pack.INCLUDE+"entry_item_fragment.glsl").decode()
+                self.assertEqual(entry.count("#define LAB_LIGHTMAP_TELEMETRY"),1)
 
 
 if __name__ == "__main__":

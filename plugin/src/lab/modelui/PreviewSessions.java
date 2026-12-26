@@ -19,6 +19,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.HandlerList;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
@@ -29,17 +30,13 @@ public final class PreviewSessions implements Listener {
     private final Plugin plugin;
     private final Catalog catalog;
     private final Map<UUID, Page> dialogs = new HashMap<>();
-    private final OrbitPreview orbit;
 
     PreviewSessions(Plugin plugin, Catalog catalog) {
         this.plugin = plugin;
         this.catalog = catalog;
-        orbit = new OrbitPreview(plugin, catalog, this);
-        plugin.getServer().getPluginManager().registerEvents(orbit, plugin);
     }
 
     void closeAll() {
-        orbit.closeAll();
         for (Player player : Bukkit.getOnlinePlayers()) {
             if (dialogs.containsKey(player.getUniqueId())) player.closeDialog();
             if (player.getOpenInventory().getTopInventory().getHolder() instanceof Menu) {
@@ -49,8 +46,12 @@ public final class PreviewSessions implements Listener {
         dialogs.clear();
     }
 
+    void unregister() {
+        closeAll();
+        HandlerList.unregisterAll(this);
+    }
+
     void show(Player player, Target target) {
-        orbit.stop(player);
         UUID owner = player.getUniqueId();
         Page previous = dialogs.remove(owner);
         boolean inMenu = player.getOpenInventory().getTopInventory().getHolder() instanceof Menu;
@@ -82,29 +83,13 @@ public final class PreviewSessions implements Listener {
     }
 
     void camera(Player player, Target target, PreviewCamera camera) {
-        orbit.stop(player);
         if (player.getOpenInventory().getTopInventory().getHolder() instanceof Menu) player.closeInventory();
-        Page page = new Page(target);
+        Page page = new Page(target, camera);
         player.showDialog(camera.dialog(player, catalog, page));
         dialogs.put(player.getUniqueId(), page);
     }
 
-    void slider(Player player, Target target, PreviewSlider slider) {
-        orbit.stop(player);
-        if (player.getOpenInventory().getTopInventory().getHolder() instanceof Menu) player.closeInventory();
-        Page page = new Page(target, slider);
-        player.showDialog(slider.dialog(player, catalog, page));
-        dialogs.put(player.getUniqueId(), page);
-    }
-
-    void orbit(Player player, Target target, PreviewCamera camera) {
-        if (dialogs.remove(player.getUniqueId()) != null) player.closeDialog();
-        if (player.getOpenInventory().getTopInventory().getHolder() instanceof Menu) player.closeInventory();
-        orbit.start(player, target, camera);
-    }
-
     void stop(Player player) {
-        orbit.stop(player);
         if (dialogs.remove(player.getUniqueId()) != null) player.closeDialog();
     }
 
@@ -119,37 +104,17 @@ public final class PreviewSessions implements Listener {
             Page page = dialogs.get(owner);
             if (page == null || !player.isOnline()) return;
             Action action = page.action(key.value());
-            PreviewCamera lens = page.mark(key.value());
-            if (action == null && lens == null) return;
+            if (action == null) return;
             Target current = page.target();
-            if (!player.hasPermission(ModelUILab.PERMISSION)) show(player, current.open(View.EXIT));
-            else if (lens != null) {
-                if (page.continues(key.value())) camera(player, current, lens);
-                else slider(player, current, new PreviewSlider(lens, false));
-            }
+            if (!player.hasPermission(ModelUIPermissions.PREVIEW)) show(player, current.open(View.EXIT));
             else if (action == Action.CAMERA) camera(player, current, PreviewCamera.start(current));
-            else if (action == Action.SLIDE && page.slider() == null) {
-                slider(player, current, new PreviewSlider(PreviewCamera.start(current), false));
-            }
             else if (action == Action.BACK) show(player, current);
-            else if (page.slider() != null) {
-                PreviewSlider dial = page.slider();
-                if (action == Action.RESET_SLIDER) {
-                    slider(player, current, new PreviewSlider(PreviewCamera.start(current), false));
+            else {
+                PreviewCamera moved = page.camera() == null ? null : page.camera().apply(action);
+                if (moved != null) {
+                    camera(player, current, moved);
                     return;
                 }
-                var response = event.getDialogResponseView();
-                PreviewCamera selected = dial.select(response == null ? null : response.getFloat(PreviewSlider.INPUT));
-                if (selected == null) return;
-                switch (action) {
-                    case SLIDE, PRECISION -> slider(player, current,
-                        new PreviewSlider(selected, action == Action.PRECISION ? !dial.fine() : dial.fine()));
-                    case ZOOM, TURN_WHEEL -> camera(player, current, selected.axis(action == Action.TURN_WHEEL));
-                    case ORBIT -> orbit(player, current, selected);
-                    default -> { }
-                }
-            }
-            else {
                 Target next = action.target(catalog, current);
                 show(player, next != null ? next : current.open(View.EXIT));
             }
@@ -169,7 +134,7 @@ public final class PreviewSessions implements Listener {
         Bukkit.getScheduler().runTask(plugin, () -> {
             if (!player.isOnline() || player.getOpenInventory().getTopInventory().getHolder() != menu) return;
             menu.pending = false;
-            if (!player.hasPermission(ModelUILab.PERMISSION)) player.closeInventory();
+            if (!player.hasPermission(ModelUIPermissions.PREVIEW)) player.closeInventory();
             else show(player, target);
         });
     }

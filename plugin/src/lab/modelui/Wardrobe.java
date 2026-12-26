@@ -140,17 +140,17 @@ final class Wardrobe {
     static Component preview(PlayerHeadObjectContents.SkinSource player, Catalog catalog, Page page) {
         Look look = page.target().look();
         Catalog.Outfit outfit = catalog.outfit(page.index());
-        ClickEvent drag = ClickEvent.custom(page.bind(Action.SLIDE));
+        ClickEvent studio = ClickEvent.custom(page.bind(Action.CAMERA));
         Component gap = glyph("space", "\uE10E");
         // The shader expands the 8px player object. Keep its native advance
         // unchanged and put the three hitboxes on the line immediately below.
         return portrait(player, outfit, look, false).append(Component.newline())
             .append(jewel(page, Action.PREVIOUS, "上一套  ·  " + catalog.outfit(page.index() - 1).shortName()))
-            .append(gap).append(glyph("controls", "\uE111").clickEvent(drag)).append(gap)
+            .append(gap).append(glyph("controls", "\uE111").clickEvent(studio)).append(gap)
             .append(jewel(page, Action.NEXT, "下一套  ·  " + catalog.outfit(page.index() + 1).shortName()))
             .append(Component.text("\n".repeat(12) + outfit.shortName() + "  ·  ", MINT))
-            .append(Component.text("点图开滑条", COPPER).clickEvent(drag))
-            .append(Component.text("  ·  滚轮缩放", MINT).clickEvent(ClickEvent.custom(page.bind(Action.CAMERA))));
+            .append(Component.text("点图进入模型工作室", COPPER).clickEvent(studio))
+            .append(Component.text("  ·  按钮旋转与缩放", MINT).clickEvent(studio));
     }
 
     static Dialog dialog(Player player, Catalog catalog, Page page) {

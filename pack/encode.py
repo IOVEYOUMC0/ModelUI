@@ -764,27 +764,31 @@ def raster_specs(prims, tape_prims):
     return specs
 
 
-def native_elements(prims, specs, limit=1e-5):
-    """Fold face records back into exact axis-aligned vanilla elements, or explain why they cannot be folded."""
+def native_elements(model, prims, specs, limit=1e-5):
+    """Fold rest geometry back into exact vanilla elements and one-axis/Euler item rotations."""
     boxes = {}
     for face in specs:
         if face["triangle"]:
             raise ValueError("native 后端不能表示任意三角面")
         boxes.setdefault(face["source"], []).append(face)
     out = []
+    rest=rest_pose(model.bones)
     for source, faces in sorted(boxes.items()):
-        if np.linalg.det(prims.edge[source]) < -1e-9:
-            raise ValueError("native 后端不能在不丢失镜像方向的情况下表示负行列式元素")
-        points = prims.points(source)
-        low, high = points.min(0), points.max(0)
-        corners = np.array([[low[0] if ((k >> 2) & 1) == 0 else high[0],
-                             low[1] if ((k >> 1) & 1) == 0 else high[1],
-                             low[2] if (k & 1) == 0 else high[2]] for k in range(8)])
-        if not np.allclose(np.abs(points - corners).max(1), 0, atol=limit):
-            raise ValueError("native 后端不能表示非轴对齐、三轴旋转或剪切几何")
+        cube=prims.source[source]
+        rotation,translation=rest[cube.bone]
+        if not np.allclose(rotation,np.eye(3),atol=limit):
+            raise ValueError("native 后端不能表示带骨骼旋转、缩放或剪切的元素")
+        scale=getattr(cube,"scale",None)
+        if scale is not None and not np.allclose(scale,(1,1,1),atol=limit):
+            raise ValueError("native 后端不能表示负缩放或非等比元素缩放")
+        low,high=np.asarray(cube.lo,float)+translation,np.asarray(cube.hi,float)+translation
+        if np.any(low>high):
+            raise ValueError("native 后端不能在不反转方向的情况下表示倒置元素")
         if np.any(high - low <= limit):
             raise ValueError("native 后端不能表示零厚度或退化元素")
         out.append(dict(source=source, low=low, high=high,
+                        pivot=np.asarray(cube.pivot,float)+translation,
+                        rotation=np.asarray(cube.rotation,float),
                         faces={face["side"]: (face["uv"][0][0], face["rotation"]) for face in faces}))
     return out
 
@@ -953,7 +957,7 @@ def encode(model, motions, options=None, display=None):
         stats[("box", "rotated", "triangles", "sheared")[r["kind"]]] += 1
     specs = raster_specs(prims, tape_prims) if look["backend"] in ("mesh", "native") else []
     mesh = specs if look["backend"] == "mesh" else []
-    native = native_elements(prims, specs) if look["backend"] == "native" else []
+    native = native_elements(model, prims, specs) if look["backend"] == "native" else []
 
     pieces, trees = subtrees([(i, box, root) for i, (_, box, root) in enumerate(instances)], blas)
     nooks = [np.array([[box[(k >> a) & 1][a] for a in range(3)] for k in range(8)]) for _, box, _ in pieces]
@@ -1253,6 +1257,7 @@ def encode(model, motions, options=None, display=None):
     for element in native:
         low_raw = 8.0 + (element["low"] - centre) * unit * mesh_fit
         high_raw = 8.0 + (element["high"] - centre) * unit * mesh_fit
+        need(np.all(low_raw>=-16.001) and np.all(high_raw<=32.001),"native 元素超出原版 −16–32 范围")
         faces = {}
         names = "east", "west", "up", "down", "south", "north"
         for side, (face, rotation) in element["faces"].items():
@@ -1263,7 +1268,12 @@ def encode(model, motions, options=None, display=None):
                        16 * (x + face[3]) / width, 16 * (y + face[4]) / height],
                 **({"rotation": rotation * 90} if rotation else {}),
             }
-        native_model.append({"from": low_raw.tolist(), "to": high_raw.tolist(), "shade": False, "faces": faces})
+        item={"from": low_raw.tolist(), "to": high_raw.tolist(), "shade": False, "faces": faces}
+        if np.any(np.abs(element["rotation"])>1e-9):
+            pivot=8.0+(element["pivot"]-centre)*unit*mesh_fit
+            x,y,z=map(float,element["rotation"])
+            item["rotation"]={"origin":pivot.tolist(),"x":x,"y":y,"z":z}
+        native_model.append(item)
     space = dict(centre=centre, unit=unit, proxy=proxy, shapes=shapes,
                  raster=dict(faces=len(mesh), blocks=raster_blocks) if mesh else None,
                  native_model=dict(elements=native_model) if native_model else None)
@@ -1287,7 +1297,9 @@ def encode(model, motions, options=None, display=None):
         input_cubes=len(model.cubes), input_triangles=len(getattr(model, "triangles", ())),
         primitives=len(tape_prims), kinds={k: v for k, v in stats.items() if v}, removed=removed,
         bones=len(model.bones), tracks=len(instances), instances=count,
-        animations=[dict(name=c.motion.name, seconds=c.period, mode=c.motion.mode, windows=c.windows) for c in clips],
+        animations=[dict(name=c.motion.name, seconds=c.period,
+                         playback_seconds=c.period / (1 + c.drift) if c.period else 0,
+                         mode=c.motion.mode, windows=c.windows) for c in clips],
         texels=dict(total=width * height, used=int(len(data) + layout[0] * width), art=layout[0] * width,
                     geometry=int(stride * len(tape_prims) + face_size + mesh_texels), index=sum(map(len, trees)),
                     motion=int(motion_texels), shared=int(body.saved)),

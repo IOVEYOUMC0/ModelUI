@@ -139,6 +139,54 @@ class AcceptTest(ComposerCase, unittest.TestCase):
         self.accept(every)
 
 
+class ExtensionTest(ComposerCase, unittest.TestCase):
+    """Mesh extension declarations are inserted after #version, deduplicated, and never override disable."""
+
+    def mesh_module(self):
+        folder=ROOT/"pack/shaders"
+        assets={f"{make_pack.INCLUDE}{name}.glsl":(folder/f"{name}.glsl").read_text("utf8") for name in make_pack.INCLUDES}
+        module=self.work/"mesh-module.zip"
+        composer.write_module(module,make_pack.shader_info(folder,mesh=True),assets,make_pack.vanilla_sources(gl.JAR,True))
+        original=self.module
+        self.module=module
+        self.addCleanup(setattr,self,"module",original)
+
+    def test_extension_is_inserted_once_after_version(self):
+        self.mesh_module()
+        source=self.vanilla("item.vsh")
+        pack=self.folder("mesh-add",{CORE+"item.vsh":source})
+        report=self.call("inject",pack,compiler=True)
+        self.assertTrue(report["ok"])
+        output=content(pack)[HOME+CORE+"item.vsh"].decode()
+        self.assertEqual(output.count("GL_KHR_shader_subgroup_basic : enable"),1)
+        self.assertEqual(output.count("GL_KHR_shader_subgroup_ballot : enable"),1)
+        version=output.index("#version")
+        self.assertLess(output.index("GL_KHR_shader_subgroup_basic"),output.index("void main",version))
+
+    def test_existing_enable_is_not_duplicated(self):
+        self.mesh_module()
+        source=self.vanilla("item.vsh").replace(
+            "#version 330\n","#version 330\n#extension GL_KHR_shader_subgroup_basic : enable\n#extension GL_KHR_shader_subgroup_ballot : enable\n",1)
+        pack=self.folder("mesh-existing",{CORE+"item.vsh":source})
+        report=self.call("inject",pack,compiler=True)
+        self.assertTrue(report["ok"])
+        output=content(pack)[HOME+CORE+"item.vsh"].decode()
+        self.assertEqual(output.count("GL_KHR_shader_subgroup_basic : enable"),1)
+        self.assertEqual(output.count("GL_KHR_shader_subgroup_ballot : enable"),1)
+
+    def test_explicit_disable_is_a_diagnostic_conflict(self):
+        self.mesh_module()
+        source=self.vanilla("item.vsh").replace(
+            "#version 330\n","#version 330\n#extension GL_KHR_shader_subgroup_basic : disable\n",1)
+        pack=self.folder("mesh-disable",{CORE+"item.vsh":source})
+        before=content(pack)
+        report=self.call("inject",pack,code=1)
+        messages=[p for row in report["programs"] for p in row["problems"] if p["code"]=="extension"]
+        self.assertEqual(len(messages),1)
+        self.assertIn("显式禁用",messages[0]["message"])
+        self.assertEqual(content(pack),before)
+
+
 class RefuseTest(ComposerCase, unittest.TestCase):
     """Packs which it has to refuse with a reason."""
 

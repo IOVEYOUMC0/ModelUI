@@ -100,7 +100,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Compilation failed' }
     Copy-Item -LiteralPath (Join-Path $composer 'adapters') -Destination $classes -Recurse
 
-    $testSources = @('CatalogTest', 'WorldTagTest', 'PreviewTest')
+    $testSources = @('CatalogTest', 'WorldTagTest', 'PreviewTest', 'ExtensionApiTest', 'ConverterTest', 'CommandRouterTest')
     $testFiles = $testSources | ForEach-Object { Join-Path $PSScriptRoot "test\$_.java" }
     & (Join-Path $Jdk 'bin\javac.exe') @compile -classpath "$classes;$classpath" -d $tests @testFiles
     if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed' }
@@ -151,7 +151,7 @@ try {
     if ($bad) { throw "CraftEngine test failed: $($bad.Version -join ', ')" }
 
     # Only this invocation's freshly compiled classes may reach the plugin.
-    & (Join-Path $Jdk 'bin\jar.exe') --create --date=2000-01-01T00:00:00Z --file $stagedJar -C $classes lab -C $classes adapters -C $src plugin.yml
+    & (Join-Path $Jdk 'bin\jar.exe') --create --date=2000-01-01T00:00:00Z --file $stagedJar -C $classes lab -C $classes adapters -C $src plugin.yml -C $src config.yml
     if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
     Move-Item -LiteralPath $stagedJar -Destination $jar -Force
     Get-Item -LiteralPath $jar | Select-Object FullName, Length

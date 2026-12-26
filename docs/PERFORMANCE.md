@@ -32,10 +32,10 @@ Its compiler cost is about 15% higher in this scene. The extra JSON and descript
 the second carrier face needed to recover CPU-baked rotation and non-uniform scale. This is a
 correctness tradeoff, not a compression improvement.
 
-Native uses less texture area than Mesh and costs close to Ray to build, but still carries the Ray
-header/data rows because the normal full pack uses the same sprite for its GUI preview. It is
-therefore larger than a dedicated vanilla model. `--native-only` removes shader overrides but
-does not yet rewrite the sprite to strip Ray data.
+Native uses less texture area than Mesh and costs close to Ray to build, but the full pack still
+carries Ray header/data rows because its GUI preview uses the same sprite. It is therefore larger
+than a dedicated vanilla model. `--native-only` now crops the sprite to padded artwork, rebases
+UVs and removes Ray headers, geometry/animation tables and Mesh descriptors.
 
 ## Off-screen draw timing
 

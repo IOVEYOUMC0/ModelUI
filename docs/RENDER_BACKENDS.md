@@ -9,7 +9,7 @@ written to `models-report.json` and can be queried from Python with
 
 ## Capability matrix / 能力表
 
-| Capability | Ray | Mesh | Native |
+| Capability | Ray | Mesh (experimental) | Native |
 |---|---:|---:|---:|
 | GUI glyph preview | Yes | Through the shared Ray data | Through the shared Ray data in the full pack |
 | World item, hand, frame, ground and inventory carriers | Yes | Yes | Yes |
@@ -69,13 +69,18 @@ in the CPU-baked carrier affine also swaps output corners. The public world opti
 negative display scales, but the Mesh inference path was tested off-screen with a mirrored CPU
 matrix.
 
-The pose fit requires vertex-stage subgroup ballot/broadcast. Mesh-enabled packs add
+The pose fit requires vertex-stage subgroup ballot/broadcast. Mesh-enabled packs declare
 `GL_KHR_shader_subgroup_basic` and `GL_KHR_shader_subgroup_ballot` to `item.vsh` and the outline
-vertex program and cover subgroup sizes from 8 through 128. Devices whose Minecraft shader path
-cannot expose these subgroup operations cannot use Mesh. Ray and Native do not require them.
-Each carrier element must occupy eight consecutive subgroup lanes, as vanilla baked quads do.
+vertex program with `enable`, not `require`, and cover subgroup sizes from 8 through 128.
+Composer inserts missing declarations after `#version`, preserves existing declarations,
+deduplicates repeats and refuses explicit `disable`. Without the extensions the pack still
+compiles, but signed Mesh carriers are clipped instead of showing tiny proxy boxes. Ray and Native
+do not require subgroup operations. Each carrier element must occupy eight consecutive subgroup
+lanes, as vanilla baked quads do.
 The explicit UV signatures identify primary and basis vertices; no `gl_VertexIndex` arithmetic is
-used to derive the model face.
+used to derive the model face. Active roles, lighting agreement, conditioning, finite inputs and
+least-squares residual are checked before geometry is emitted. Driver lane ordering remains a
+device contract, so Mesh stays experimental.
 
 ## Lighting and material color / 光照与材质色
 
@@ -87,11 +92,12 @@ outline path submits the same real vertices and does not ray-trace the old proxy
 
 ## Native backend / Native 后端
 
-`backend: "native"` folds the unified IR back into ordinary Minecraft item-model elements. It is
-accepted only when every rest-pose box remains an exact axis-aligned parallelepiped. It refuses:
+`backend: "native"` folds the unified IR back into ordinary Minecraft item-model elements. Each
+unrotated `from/to` box may carry one 26.3 Euler cuboid rotation around its pivot. Multiple source
+textures share the packed sprite and retain face UV quarter turns. It refuses:
 
 - triangles;
-- non-axis-aligned rotations or shears;
+- bone rotation, scale or shear that cannot become one cuboid rotation;
 - mirrored or negative-determinant elements;
 - emissive faces;
 - flipbook textures;
@@ -102,13 +108,14 @@ accepted only when every rest-pose box remains an exact axis-aligned parallelepi
 Artwork keeps the original pixels but is placed in the same data sprite with one transparent texel
 of padding to reduce mip bleeding. Native model faces omit custom-model-data tint indices.
 
-`backend: "native"` 只接受静止且严格轴对齐的盒子，无法准确表示的三角面、剪切、镜像负缩放、
-翻页贴图、发光面和零厚度元素都会明确拒绝。贴图保留原始像素并增加一纹素透明边距，减少
-mipmap 串色。
+`backend: "native"` 接受静止盒子以及 26.3 方块元素支持的 Euler 旋转、UV 四分之一转和多材质。
+无法准确表示的三角面、骨骼旋转缩放、剪切、镜像负缩放、翻页贴图、发光面和零厚度元素都会
+明确拒绝。贴图保留原始像素并增加一纹素透明边距，减少 mipmap 串色。
 
 Use `python -X utf8 pack/make_pack.py --native-only --output native.zip` to generate a ZIP that
-contains no core-shader override. That archive deliberately omits the glyph GUI and Wardrobe
-preview, which depend on ModelUI core shaders.
+contains no core-shader override. The sprite is cropped to the padded artwork and UVs are rebased,
+removing Ray headers, geometry/animation tables and Mesh descriptors. The archive deliberately
+omits the glyph GUI and Wardrobe preview, which depend on ModelUI core shaders.
 
 ## Dynamic native research / 动态 Native 研究
 
@@ -119,9 +126,13 @@ transforms require separate entities.
 
 This reduces entity count when many cubes share a rigid body, but hierarchy branches can approach
 one entity per moving bone. Each entity costs an item display spawn, transformation updates,
-client interpolation, culling and network traffic. This repository does not yet implement the
-server-side transform scheduler, so dynamic Native is a design option rather than a delivered
-feature.
+client interpolation, culling and network traffic.
+
+`native_dynamic.plan(model,motions,options)` groups cubes whose evaluated matrices and visibility
+agree in every motion, including different bones following the same trajectory. It reports entity
+count, moving entities, entity limit, update frequency/ticks, LOD distance and an upper-bound
+transform update rate. The server-side ItemDisplay scheduler is not yet implemented, so dynamic
+Native remains a planned runtime feature.
 
 ## Iris levels / Iris 兼容层级
 

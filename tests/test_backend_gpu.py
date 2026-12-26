@@ -63,6 +63,14 @@ class BackendGpuTest(unittest.TestCase):
                 "item",vertices,{"Sampler0":mode,"Sampler1":"white","Sampler2":"gray"},blocks,
                 attributes=gl.ITEM,depth=True,blend=False,cull=False)],want_depth=True))
             if mode=="directional":
+                damaged=image.copy()
+                code=encode.RASTER_MAGIC<<8|7  # signed -3 bias yields an out-of-range +4 X offset
+                for x,y in space["raster"]["blocks"]:
+                    damaged.putpixel((x,y),(code&255,code>>8&255,code>>16,255))
+                damaged.save(work/"broken.png");textures["broken"]=str(work/"broken.png")
+                jobs.append(dict(name="broken",width=128,height=96,draws=[gl.draw(
+                    "item",vertices,{"Sampler0":"broken","Sampler1":"white","Sampler2":"gray"},blocks,
+                    attributes=gl.ITEM,depth=True,blend=False,cull=False)],want_depth=True))
                 jobs.append(dict(name="outline",width=128,height=96,draws=[gl.draw(
                     "outline",outline,{"Sampler0":mode,"Sampler1":"white","Sampler2":"gray"},blocks,
                     attributes=gl.TEXT,depth=True,blend=False,cull=False)],want_depth=True))
@@ -78,6 +86,8 @@ class BackendGpuTest(unittest.TestCase):
         self.assertLess(int(ambient[...,:3].max()),int(emissive[...,:3].max()))
         self.assertEqual(int((outline[...,3]>0).sum()),int((directional[...,3]>0).sum()))
         self.assertTrue((outline[outline[...,3]>0][:,:3]==(255,127,0)).all())
+        self.assertEqual(int((self.images["broken"][...,3]>0).sum()),0,
+                         "a signed but malformed carrier must be suppressed, not shown as its tiny proxy")
 
     def test_native_geometry_uses_the_vanilla_base_path(self):
         model,motion,options=cube("native"); image,_,space=encode.encode(model,motion,options)

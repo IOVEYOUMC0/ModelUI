@@ -18,6 +18,28 @@ These settings may be placed in a model entry in `pack/gallery.json` or in a sib
 
 The ray backend has no continuous vertex normals and therefore rejects `smooth`. Smooth interpolation requires per-vertex normals from the mesh backend.
 
+## Compile-time Molang parameters
+
+```json
+{
+  "molang": {
+    "query.health": 20,
+    "ysm.head_pitch": 0,
+    "variable.phase": 0.25
+  }
+}
+```
+
+`molang` accepts up to 256 named numeric values. They enter ModelUI's Molang evaluator while the resource pack
+is built and are baked into that model's motion data, so they do not update at runtime. Build a separate model
+ID for every parameter set that must represent a different state, then let the server select the corresponding
+compiled ID. `tools/import_external.py --parameter QUERY=VALUE` writes this option automatically and converts a
+bare name into `query.<name>`.
+
+The parameter organization is close to BetterModel's named query context. ModelUI currently transports
+compile-time parameter sets and precompiled animation variants because its GPU program has no per-tick
+server-side function evaluation or return channel.
+
 ## Independent Texture Clock
 
 ```json
@@ -57,14 +79,14 @@ The supported vanilla contexts are `gui`, `fixed`, `ground`, `head`, `thirdperso
 
 `ray` is the default backend. With `mesh`, the world item carrier contains one proxy quad per model face. Carrier UVs explicitly select a corner in a 2×2 descriptor block. The descriptor locates a 2×2 vertex record containing raw ItemModel-space position, texture coordinate delta and normal data. The primary carrier face and an east basis face occupy eight vertices. The shader recovers the affine ItemModel, ItemDisplay, rotation, translation and non-uniform scale pose that Minecraft has already baked into incoming vertex positions, then transforms positions and normals before vanilla rasterization, interpolation and depth handling.
 
-The prototype has explicit limitations:
+The backend remains experimental and has explicit limitations:
 
 - It accepts only static models without periodic animation.
 - It replaces only the world item carrier. GUI previews continue to use the shared ray core.
 - Directional, ambient, emissive and per-face emissive lighting are supported.
 - The vanilla outline path uses the same real vertices instead of tracing the old proxy box.
 - `world.stretch` is not supported.
-- The Mesh vertex stage requires device subgroup ballot/broadcast support and eight consecutive subgroup lanes per carrier element.
+- Mesh requires subgroup ballot/broadcast and eight consecutive lanes per carrier. Extensions use optional `enable`. Composer inserts and deduplicates them but refuses to override a target's explicit `disable`. Without the extensions the pack still loads, while signed Mesh carriers are clipped instead of falling back to visible proxy boxes.
 - Each model face adds one proxy quad. Frame rate, shadows, and third-party resource-pack compatibility still require client benchmarks.
 - `mesh` does not provide Iris or general shader-pack compatibility. Replacement core programs still require dedicated integration.
 
@@ -76,11 +98,11 @@ The prototype has explicit limitations:
 }
 ```
 
-Native folds the unified IR back into real Minecraft item-model elements. It does not use a
-ModelUI world vertex shader to reconstruct geometry. It accepts only static, strictly
-axis-aligned elements without mirroring. Triangles, shears, multi-axis rotations, negative
-determinants, zero thickness, flipbooks, emissive faces, `world.stretch`, and non-directional
-lighting are rejected explicitly rather than dropped silently.
+Native folds the unified IR back into real Minecraft item-model elements. It accepts static
+boxes, 26.3 cuboid Euler rotations, UV quarter turns and multiple materials. Bone rotation/scale
+that cannot move into one element rotation, triangles, shears, mirrored determinants, zero
+thickness, flipbooks, emissive faces, `world.stretch`, and non-directional lighting are rejected
+explicitly rather than dropped silently.
 
 GUI previews in the full pack still use the shared Ray data. To build only vanilla static models:
 
@@ -88,9 +110,11 @@ GUI previews in the full pack still use the shared Ray data. To build only vanil
 python -X utf8 pack/make_pack.py --native-only --output native.zip
 ```
 
-That ZIP contains no core-shader override and omits the glyph GUI and Wardrobe preview that depend
-on custom text shaders. See [Render backends](docs/RENDER_BACKENDS.md) for the protocol and dynamic
-Native research.
+That ZIP contains no core-shader override. Its PNG is cropped to padded artwork and UVs are
+rebased, removing Ray headers, geometry/animation tables and Mesh descriptors. It omits the glyph
+GUI and Wardrobe preview that depend on custom text shaders. `native_dynamic.plan` groups cubes by
+equal rigid trajectories and calculates entity/update/LOD policy; the server scheduler is not yet
+implemented. See [Render backends](docs/RENDER_BACKENDS.md).
 
 ## Lightmap Data Side Channel
 

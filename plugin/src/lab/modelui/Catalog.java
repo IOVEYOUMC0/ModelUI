@@ -25,8 +25,28 @@ final class Catalog {
         }
     }
 
+    /** Compiled timing for one animation slot. Unknown timing from an older catalog uses zero and DEFAULT. */
+    record Motion(double seconds, String mode) {
+        Motion {
+            if (!Double.isFinite(seconds) || seconds < 0) throw new IllegalArgumentException("动作时长必须是非负有限数");
+            if (!mode.isEmpty() && !mode.matches("loop|once|hold")) {
+                throw new IllegalArgumentException("动作模式仅支持 loop、once 和 hold");
+            }
+        }
+    }
+
     /** A sprite of the vanilla items atlas. The clip index is the number in every colour tag; blocks 0 = unknown. */
-    record Model(String id, String name, Key sprite, List<String> clips, double blocks) implements Entry {
+    record Model(String id, String name, Key sprite, List<String> clips, double blocks, List<Motion> motions) implements Entry {
+        /** Compatibility constructor for built-ins and callers without compiled timing metadata. */
+        Model(String id, String name, Key sprite, List<String> clips, double blocks) {
+            this(id, name, sprite, clips, blocks, java.util.Collections.nCopies(clips.size(), new Motion(0, "")));
+        }
+
+        Model {
+            motions = List.copyOf(motions);
+            if (motions.size() != clips.size()) throw new IllegalArgumentException("动作数量与时长数量不一致");
+        }
+
         Key itemModel() { return Key.key(sprite.namespace(), sprite.value().substring(FOLDER.length())); }
 
         /** Clip name or number, -1 when this model has no such clip. */
@@ -85,7 +105,8 @@ final class Catalog {
                     if (model.clips().size() > WorldTag.CLIPS) {
                         warn.accept("models.tsv 第 " + line + " 行只保留前 " + WorldTag.CLIPS + " 个动作");
                         model = new Model(model.id(), model.name(), model.sprite(),
-                            List.copyOf(model.clips().subList(0, WorldTag.CLIPS)), model.blocks());
+                            List.copyOf(model.clips().subList(0, WorldTag.CLIPS)), model.blocks(),
+                            List.copyOf(model.motions().subList(0, WorldTag.CLIPS)));
                     }
                     entries.add(model);
                 } catch (IllegalArgumentException error) {
@@ -137,8 +158,8 @@ final class Catalog {
     }
 
     private static Model model(String[] fields) {
-        if (fields.length < 3 || fields.length > 5) {
-            throw new IllegalArgumentException("应使用 Tab 分隔 ID、名称、贴图，以及可选的动作列表和方块高度");
+        if (fields.length < 3 || fields.length > 7) {
+            throw new IllegalArgumentException("应使用 Tab 分隔 ID、名称、贴图，以及可选的动作、方块高度、动作时长和默认模式");
         }
         String id = id(fields[0]), name = name(fields[1]), sprite = fields[2].strip();
         if (sprite.matches("(?i)(U\\+|0x)?[0-9a-f]{1,6}")) {
@@ -160,7 +181,26 @@ final class Catalog {
                 throw new IllegalArgumentException("方块高度应为正数");
             }
         }
-        return new Model(id, name, Key.key(sprite), List.copyOf(clips), blocks);
+        List<Motion> motions = new ArrayList<>();
+        if (!clips.isEmpty() && fields.length > 5 && !fields[5].isBlank()) {
+            String[] seconds = fields[5].split(",", -1);
+            String[] modes = fields.length > 6 && !fields[6].isBlank() ? fields[6].split(",", -1) : new String[0];
+            if (seconds.length != clips.size() || (modes.length != 0 && modes.length != clips.size())) {
+                throw new IllegalArgumentException("动作时长和默认模式必须与动作列表逐项对应");
+            }
+            for (int i = 0; i < clips.size(); ++i) {
+                String value = seconds[i].strip();
+                if (!value.matches("[0-9]{1,6}(\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")) {
+                    throw new IllegalArgumentException("动作时长应为非负数");
+                }
+                double parsed = Double.parseDouble(value);
+                String mode = modes.length == 0 ? "" : modes[i].strip().toLowerCase(Locale.ROOT);
+                motions.add(new Motion(parsed, mode));
+            }
+        } else {
+            for (int i = 0; i < clips.size(); ++i) motions.add(new Motion(0, ""));
+        }
+        return new Model(id, name, Key.key(sprite), List.copyOf(clips), blocks, motions);
     }
 
     private static int find(List<? extends Entry> entries, String id) {
